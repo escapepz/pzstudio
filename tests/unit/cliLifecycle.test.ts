@@ -57,6 +57,7 @@ import {
     FetchTransport,
     GitTransport,
 } from '../../packages/cli/src/lib/transport';
+import { getConfigPath } from '../../packages/cli/src/lib/templateManager';
 import { getInteractionMode } from '../../packages/cli/src/lib/interaction';
 import { getCommand } from '../../packages/cli/src/lib/registry';
 import { getActiveInvocationContext } from '../../packages/cli/src/lib/invocation';
@@ -473,6 +474,72 @@ describe('legacy runCLI engine lock', () => {
 
         await expect(runCLI('help')).resolves.toBeUndefined();
         expect(getActiveInvocationContext()).toBeUndefined();
+    });
+});
+
+describe('front-door config scaffold (d22-B6)', () => {
+    it('--version terminal path scaffolds ~/.pzstudio/config.json and stays fast and quiet', async () => {
+        const captured = captureIO();
+        const configPath = getConfigPath();
+        expect(fs.existsSync(configPath)).toBe(false);
+
+        const originalArgv = process.argv;
+        process.argv = ['node', 'pzstudio', '--version'];
+        spawnSyncCalls.length = 0;
+        try {
+            await runCLI();
+        } finally {
+            process.argv = originalArgv;
+        }
+
+        expect(fs.existsSync(configPath)).toBe(true);
+        const scaffold = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+        expect(Object.keys(scaffold.templates ?? {})).toEqual(
+            expect.arrayContaining(['project', 'mod', 'workshop', 'language']),
+        );
+        expect(captured.stdout.join('')).toContain(`v${cliPackage.version}`);
+        expect(captured.stdout.join('')).not.toContain(
+            'Project Zomboid Studio',
+        );
+        expect(captured.stderr.join('')).toBe('');
+        expect(spawnSyncCalls).toEqual([]);
+    });
+
+    it('help command path scaffolds ~/.pzstudio/config.json', async () => {
+        captureIO();
+        const configPath = getConfigPath();
+        expect(fs.existsSync(configPath)).toBe(false);
+
+        await runCLI('help');
+
+        expect(fs.existsSync(configPath)).toBe(true);
+    });
+
+    it('banner path scaffolds ~/.pzstudio/config.json', async () => {
+        captureIO();
+        const configPath = getConfigPath();
+        expect(fs.existsSync(configPath)).toBe(false);
+
+        await runCLI(undefined, undefined, { flags: [] });
+
+        expect(fs.existsSync(configPath)).toBe(true);
+    });
+
+    it('an existing config.json survives the front door untouched', async () => {
+        captureIO();
+        const configPath = getConfigPath();
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.writeFileSync(
+            configPath,
+            JSON.stringify({ outdir: 'X:/keep-me' }),
+            'utf-8',
+        );
+
+        await runCLI('help');
+
+        expect(JSON.parse(fs.readFileSync(configPath, 'utf-8')).outdir).toBe(
+            'X:/keep-me',
+        );
     });
 });
 

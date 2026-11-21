@@ -58,7 +58,10 @@ import {
     migrateStoreDirIfNeeded,
     setProjectRootAnchor,
 } from './helper';
-import { migrateGlobalConfigIfNeeded } from './templateManager';
+import {
+    ensureGlobalConfigScaffold,
+    migrateGlobalConfigIfNeeded,
+} from './templateManager';
 import { setInteractionMode } from './interaction';
 import {
     installInvocationContext,
@@ -143,6 +146,11 @@ export async function runInvocationLifecycle(
     facade: LifecycleFacade,
 ): Promise<void> {
     try {
+        // d22-B6: every front-door invocation (including --version and help,
+        // which never reach the per-command migrate step) leaves the
+        // ~/.pzstudio config scaffold in place. Fast and silent on the
+        // happy path: an existing config.json is left untouched.
+        ensureGlobalConfigScaffold();
         facade.writeInteractionMode(ctx.interactionMode);
         let invocation;
         if (cmdName !== undefined || options?.flags !== undefined) {

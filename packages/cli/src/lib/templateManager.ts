@@ -487,17 +487,22 @@ export function readGlobalConfig(
     }
 }
 
+export function ensureGlobalConfigScaffold(): void {
+    if (existsSync(getConfigPath())) return;
+    try {
+        const config = readGlobalConfig(false, engineIo());
+        writeGlobalConfig(config);
+    } catch (_e) {
+        warn(
+            'Failed to create initial config.json, continuing with in-memory defaults',
+        );
+    }
+}
+
 export function migrateGlobalConfigIfNeeded(): void {
     const configPath = getConfigPath();
     if (!existsSync(configPath)) {
-        try {
-            const config = readGlobalConfig(false, engineIo());
-            writeGlobalConfig(config);
-        } catch (_e) {
-            warn(
-                'Failed to create initial config.json, continuing with in-memory defaults',
-            );
-        }
+        ensureGlobalConfigScaffold();
         return;
     }
 
