@@ -1839,8 +1839,13 @@ describe('commit 6 engine routing: helper-layer emissions keep the invocation lo
             true,
         );
         expect(has('info', '- Bootstrapping legacy templates')).toBe(true);
-        expect(has('info', 'All template caches refreshed successfully!')).toBe(
+        // d24-F4: the categories fell back offline, so the summary names the
+        // fallback instead of claiming every cache refreshed successfully.
+        expect(has('info', 'fell back to the bundled legacy templates')).toBe(
             true,
+        );
+        expect(has('info', 'All template caches refreshed successfully!')).toBe(
+            false,
         );
 
         expect(L1.calls).toEqual([]);

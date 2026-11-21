@@ -119,9 +119,22 @@ export async function updateCmd() {
                 : `All ${categories.length} template caches refreshed — the legacy template refresh failed. Fix the reported cause and run 'pzstudio update' again.`,
         );
     }
-    info(
-        `\nAll template caches refreshed successfully! Template caches live under ${join(getConfigDir(), 'templates')}; the bundled legacy fallback lives in ${join(getConfigDir(), '.template-legacy')}.`,
-    );
+    // d24-F4: the summary must agree with the honest per-category states.
+    // Categories that fell back to the bundled legacy templates were not
+    // refreshed from the remote, so an all-refreshed claim would be a lie.
+    const fallbackCount = categoryResults.filter(
+        (r) => r.state === 'legacy-fallback',
+    ).length;
+    const templatesRoot = join(getConfigDir(), 'templates');
+    if (fallbackCount > 0) {
+        info(
+            `\n${fallbackCount}/${categories.length} template caches could not be refreshed from remote and fell back to the bundled legacy templates. Template caches live under ${templatesRoot}; the bundled legacy fallback lives in ${legacyRoot}.`,
+        );
+    } else {
+        info(
+            `\nAll template caches refreshed successfully! Template caches live under ${templatesRoot}; the bundled legacy fallback lives in ${legacyRoot}.`,
+        );
+    }
 }
 
 registerCommand({
