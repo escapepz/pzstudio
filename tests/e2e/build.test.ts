@@ -284,6 +284,123 @@ describe('build command e2e', () => {
         expect(fs.existsSync(path.join(outModPath, 'poster.png'))).toBe(true);
     });
 
+    it('the mai ext-build flow must land generated mod.info in dist (d21-B1 ground truth)', async () => {
+        // The d21 mai journey through the product doors: ext newHere + 3x
+        // ext add on a fresh offline home, one editor-written fixture, then
+        // ext build. The ext door (studio.run) drives this same command
+        // registry; resolveFlags puts --offline on new/add only, and build
+        // runs bare (the default main target).
+        const newResult = await workspace.run('new', [
+            'Mai First Mod',
+            'mai_first_mod',
+            '--offline',
+        ]);
+        workspace.assertSuccess(newResult);
+        const projectDir = path.join(workspace.dir, 'mai_first_mod');
+
+        for (const [name, id] of [
+            ['Mai Helper One', 'mai_helper_one'],
+            ['Mai Helper Two', 'mai_helper_two'],
+            ['Mai Helper Three', 'mai_helper_three'],
+        ] as const) {
+            workspace.assertSuccess(
+                await workspace.run('add', [name, id, '--offline'], projectDir),
+            );
+        }
+
+        // The simulated editor write (d21 journey step 13): the entry lua
+        // lands in the first helper mod's 42/ branch (the template layout).
+        workspace.write(
+            path.join(
+                'mai_first_mod',
+                'mai_helper_one',
+                '42',
+                'media',
+                'lua',
+                'client',
+                'mai_helper_one',
+                'mai_entry.lua',
+            ),
+            'local M = {}\nfunction M.onGameStart() end\nreturn M\n',
+        );
+
+        const buildResult = await workspace.run('build', [], projectDir);
+        workspace.assertSuccess(buildResult);
+
+        const itemDir = path.join(projectDir, 'dist', 'Mai First Mod');
+        expect(
+            fs.existsSync(path.join(itemDir, '.pzstudio-output.json')),
+            'the built item must carry the output ownership marker',
+        ).toBe(true);
+        const entryDist = path.join(
+            itemDir,
+            'Contents',
+            'mods',
+            'mai_helper_one',
+            '42',
+            'media',
+            'lua',
+            'client',
+            'mai_helper_one',
+            'mai_entry.lua',
+        );
+        expect(
+            fs.existsSync(entryDist),
+            `the built item must carry the fixture lua at Contents/mods/mai_helper_one/42/media/lua/client/mai_helper_one/mai_entry.lua`,
+        ).toBe(true);
+        expect(
+            fs.existsSync(path.join(itemDir, 'workshop.txt')),
+            'the built item must carry workshop.txt (the VDF payload)',
+        ).toBe(true);
+
+        // The d21-B1 ground truth, stated at the paths the build actually
+        // produces (VM evidence, d21 dossier): every roster mod's generated
+        // mod.info lands PER BRANCH FOLDER (42/ + common/ — the media-bearing
+        // targets planModOperations resolves from the source tree), each
+        // non-empty and declaring the unprefixed mod id. Template mods ship
+        // NO source mod.info, so the mod ROOT carries none in dist — the
+        // d08/day04 contract a root-path probe misreads as "empty".
+        for (const modId of [
+            'mai_first_mod',
+            'mai_helper_one',
+            'mai_helper_two',
+            'mai_helper_three',
+        ] as const) {
+            for (const branch of ['42', 'common'] as const) {
+                const branchModInfoPath = path.join(
+                    itemDir,
+                    'Contents',
+                    'mods',
+                    modId,
+                    branch,
+                    'mod.info',
+                );
+                expect(
+                    fs.existsSync(branchModInfoPath),
+                    `the build must generate ${branch}/mod.info for '${modId}' in the item`,
+                ).toBe(true);
+                const branchModInfo = fs.readFileSync(
+                    branchModInfoPath,
+                    'utf8',
+                );
+                expect(
+                    branchModInfo,
+                    `the generated ${branch}/mod.info for '${modId}' must not be empty`,
+                ).not.toBe('');
+                expect(
+                    new RegExp(`^id=${modId}$`, 'm').test(branchModInfo),
+                    `the generated ${branch}/mod.info for '${modId}' must declare id=${modId}`,
+                ).toBe(true);
+            }
+            expect(
+                fs.existsSync(
+                    path.join(itemDir, 'Contents', 'mods', modId, 'mod.info'),
+                ),
+                `a template mod carries NO mod.info at the mod ROOT in dist (the generated file is per branch folder) — '${modId}'`,
+            ).toBe(false);
+        }
+    }, 60000);
+
     it('should not generate mod.info when build.modInfo is skip', async () => {
         const projectTitle = 'Skip ModInfo';
         const modId = 'skip_mod';
