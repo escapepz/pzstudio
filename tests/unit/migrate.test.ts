@@ -14,6 +14,11 @@ import {
     getConfigPath,
     writeGlobalConfig,
 } from '../../packages/cli/src/lib/templateManager';
+import {
+    PROJECT_SCHEMA_VERSION,
+    ValidationContext,
+    validateProject,
+} from '../../packages/core/src/index';
 
 vi.mock('fs');
 vi.mock('../../packages/cli/src/lib/logger');
@@ -473,6 +478,76 @@ describe('migrateCmd', () => {
             expect(branchReads).toHaveLength(1);
             expect(String(branchReads[0][0]).replace(/\\/g, '/')).toContain(
                 'branch_a',
+            );
+        });
+    });
+
+    describe('day25 legacy fixture write path (d25-U3/d25-B5)', () => {
+        // Verbatim from the sweep's day25-theo-legacy.test.ts: versionless
+        // project.json, root authors, workshop.excludes in the legacy
+        // position, plus the B41 root mod.info migrate syncs from.
+        const legacyFixture = JSON.stringify({
+            title: 'Legacy Bridge',
+            authors: ['Theo B41', 'Cobrief'],
+            mods: {
+                legacy_bridge_mod: {
+                    name: 'Legacy Bridge',
+                },
+            },
+            workshop: {
+                excludes: ['*.psd', 'docs/'],
+            },
+        });
+        const legacyModInfo =
+            'id=legacy_bridge_foreign\r\nname=Legacy Bridge\r\ndescription=Keeps the B41 bridge lit.\r\nauthor=Theo B41\r\nmodversion=1.0.0';
+
+        function writeDay25Fixture() {
+            mockFiles(
+                {
+                    'config.json': JSON.stringify({
+                        useSymlinks: true,
+                        templates: {},
+                        outdir: '/games',
+                    }),
+                    'project.json': legacyFixture,
+                    'mod.info': legacyModInfo,
+                },
+                [CONFIG_PATH, PROJECT_PATH, '/legacy_bridge_mod/mod.info'],
+            );
+        }
+
+        it('stamps the current schemaVersion into the written project.json (d25-U3)', async () => {
+            writeDay25Fixture();
+
+            await migrateCmd();
+
+            expect(updateProjectConfig).toHaveBeenCalledTimes(1);
+            const [, written] = vi.mocked(updateProjectConfig).mock
+                .calls[0] as any[];
+            expect(written.schemaVersion).toBe(PROJECT_SCHEMA_VERSION);
+        });
+
+        it('writes a project.json that validates clean (d25-B5 doctor/build chain)', async () => {
+            writeDay25Fixture();
+
+            await migrateCmd();
+
+            const [, written] = vi.mocked(updateProjectConfig).mock
+                .calls[0] as any[];
+            const context = new ValidationContext('project.json');
+            validateProject(written, context);
+            expect(context.formatErrors()).toBe('');
+            expect(written.workshop.visibility).toBe('unlisted');
+            expect(written.workshop.tags).toEqual([]);
+        });
+
+        it('does not emit the stranded-user self-validation warning (d16-F1)', async () => {
+            writeDay25Fixture();
+
+            await migrateCmd();
+
+            expect(logger.warn).not.toHaveBeenCalledWith(
+                expect.stringContaining('still fails validation'),
             );
         });
     });

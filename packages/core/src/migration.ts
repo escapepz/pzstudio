@@ -1,4 +1,6 @@
-import { IProjectConfig, IModConfig } from './project';
+import { IProjectConfig, IModConfig, WorkshopVisibility } from './project';
+import { PROJECT_SCHEMA_VERSION } from './schema-version';
+import { guards } from './validation';
 import { DEFAULT_TEMPLATES } from './constants';
 import { parseModInfoText } from './modInfoParser';
 
@@ -32,6 +34,62 @@ export interface MigrationResult {
 export interface MigrationUpgradeOptions {
     onNotice?: (message: string, level: 'info' | 'warn') => void;
 }
+
+/**
+ * The current workshop.visibility enum. Validation rejects anything else,
+ * so the migration must produce one of these values.
+ */
+const VISIBILITY_VALUES: WorkshopVisibility[] = [
+    'public',
+    'friendsOnly',
+    'private',
+    'unlisted',
+];
+
+/**
+ * Legacy workshop.visibility vocabulary mapped onto the current enum.
+ * Versionless (v1) projects predate the field entirely; the numeric codes
+ * and the "friends" spellings are the Steam visibility vocabulary the
+ * rest of the toolchain (workshop.txt/vdf) has always accepted. Values
+ * outside this table fall back to the safe default 'unlisted' — the same
+ * default the project template ships — so a migrated file always
+ * validates instead of stranding the user on workshop visibility.
+ */
+const LEGACY_VISIBILITY_MAP: Record<string, WorkshopVisibility> = {
+    '0': 'public',
+    '1': 'friendsOnly',
+    '2': 'private',
+    '3': 'unlisted',
+    friends: 'friendsOnly',
+    'friends only': 'friendsOnly',
+    'friends-only': 'friendsOnly',
+};
+
+const DEFAULT_VISIBILITY: WorkshopVisibility = 'unlisted';
+
+/**
+ * Normalizes a legacy workshop.visibility value onto the current enum:
+ * already-valid values pass through, known legacy vocabulary maps
+ * faithfully, anything unknown (including a missing field) takes the
+ * documented safe default 'unlisted'.
+ */
+function normalizeVisibility(value: unknown): WorkshopVisibility {
+    if (VISIBILITY_VALUES.includes(value as WorkshopVisibility)) {
+        return value as WorkshopVisibility;
+    }
+    const key =
+        typeof value === 'number' || typeof value === 'string'
+            ? String(value)
+            : '';
+    return LEGACY_VISIBILITY_MAP[key] ?? DEFAULT_VISIBILITY;
+}
+
+/**
+ * The placeholder a legacy mod without a description migrates to. The
+ * empty string is the toolchain's established placeholder: validation
+ * accepts it and the migrate command's mod.info sync claims it (d08-B4).
+ */
+const DEFAULT_MOD_DESCRIPTION = '';
 
 /**
  * Helpers for detecting and upgrading legacy file shapes.
@@ -136,7 +194,27 @@ export const migration = {
             upgraded.excludes = [];
         }
 
+        if (guards.isObject(upgraded.workshop)) {
+            upgraded.workshop.visibility = normalizeVisibility(
+                upgraded.workshop.visibility,
+            );
+            if (!guards.isArray(upgraded.workshop.tags)) {
+                upgraded.workshop.tags = [];
+            }
+        }
+
+        if (guards.isObject(upgraded.mods)) {
+            for (const modId of Object.keys(upgraded.mods)) {
+                const mod = upgraded.mods[modId];
+                if (guards.isObject(mod) && mod.description === undefined) {
+                    mod.description = DEFAULT_MOD_DESCRIPTION;
+                }
+            }
+        }
+
         delete upgraded.useSymlinks;
+
+        upgraded.schemaVersion = PROJECT_SCHEMA_VERSION;
 
         return upgraded as IProjectConfig;
     },

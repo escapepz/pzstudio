@@ -25,6 +25,7 @@ import {
 } from '../../packages/cli/src/lib/helper';
 import { migration } from '../../packages/core/src/migration';
 import { IProjectConfig } from '../../packages/core/src/project';
+import { PROJECT_SCHEMA_VERSION } from '../../packages/core/src/index';
 import fs from 'fs';
 import * as logger from '../../packages/cli/src/lib/logger';
 import * as templateManager from '../../packages/cli/src/lib/templateManager';
@@ -167,6 +168,26 @@ describe('Helper Library', () => {
                 undefined,
                 expect.stringContaining('kept deprecated root "authors"'),
             );
+        });
+
+        it('migrates the day25 workshop-less legacy fixture in memory without failing validation (d25-B4 rename chain)', () => {
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue(
+                JSON.stringify({
+                    title: 'Legacy Bridge Multi',
+                    authors: ['Theo B41'],
+                    mods: {
+                        legacy_bridge_mod: { name: 'Legacy Bridge' },
+                        legacy_helper_mod: { name: 'Legacy Helper' },
+                    },
+                }),
+            );
+
+            const config = readProjectConfig();
+
+            expect(config).toBeDefined();
+            expect(config!.workshop.visibility).toBe('unlisted');
+            expect(config!.schemaVersion).toBe(PROJECT_SCHEMA_VERSION);
         });
     });
 
