@@ -34,6 +34,7 @@ import {
     cloneRemoteTemplate,
     cloneRemoteTemplateWithIo,
     getConfigPath,
+    resetOfflineFallbackSummary,
 } from '../../packages/cli/src/lib/templateManager';
 import {
     setLogger,
@@ -173,6 +174,7 @@ afterEach(() => {
     setVerbose(false);
     setQuiet(false);
     setDebug(false);
+    resetOfflineFallbackSummary();
     for (const dir of tempDirs) deleteDir(dir);
     tempDirs = [];
 });
@@ -1034,7 +1036,7 @@ describe('commit 6 io threading (Appendix C): explicit io scopes', () => {
                 (c) =>
                     c.method === 'warn' &&
                     String(c.message).includes(
-                        'Template not found in cache. Falling back to offline legacy template.',
+                        'Template caches unavailable offline; bootstrapped from the bundled legacy templates.',
                     ),
             ),
         ).toBe(true);
@@ -1061,6 +1063,43 @@ describe('commit 6 io threading (Appendix C): explicit io scopes', () => {
                     ),
             ),
         ).toBe(true);
+    });
+
+    it('offline legacy fallback emits exactly one summary warn per invocation (d24-F1)', () => {
+        seedLegacyTemplates();
+        resetOfflineFallbackSummary();
+        const summary =
+            'Template caches unavailable offline; bootstrapped from the bundled legacy templates.';
+        const layers = {
+            workspace: {
+                templates: {
+                    workshop: {
+                        url: 'https://github.com/escapepz/pzstudio-template-workshop.git',
+                    },
+                },
+            },
+        };
+
+        const first = recordingLogger();
+        const firstDir = resolveTemplateDir('workshop', {
+            isOffline: true,
+            settings: layers,
+            templateTransport: sentinelTransport('git'),
+            logger: first.logger,
+        });
+        expect(firstDir).toContain('.template-workshop');
+        const firstWarns = first.calls.filter((c) => c.method === 'warn');
+        expect(firstWarns).toHaveLength(1);
+        expect(String(firstWarns[0].message)).toContain(summary);
+
+        const second = recordingLogger();
+        const secondDir = resolveTemplateDir('language', {
+            isOffline: true,
+            templateTransport: sentinelTransport('git'),
+            logger: second.logger,
+        });
+        expect(secondDir).toContain('.template-language');
+        expect(second.calls.filter((c) => c.method === 'warn')).toHaveLength(0);
     });
 });
 

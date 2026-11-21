@@ -366,6 +366,26 @@ function getEmbeddedTemplateDir(
     return join(globalLegacyDir, `.template-${category}`);
 }
 
+// d24-F1: a fresh offline machine falls back to the bundled legacy
+// templates once per category (project/mod/workshop/language); the old
+// per-call warn repeated the same line 4x during one `new` bootstrap.
+// The invocation lifecycle resets the flag so every invocation still
+// gets its own single honest summary.
+const OFFLINE_FALLBACK_SUMMARY =
+    'Template caches unavailable offline; bootstrapped from the bundled legacy templates.';
+
+let offlineFallbackSummaryEmitted = false;
+
+export function resetOfflineFallbackSummary(): void {
+    offlineFallbackSummaryEmitted = false;
+}
+
+function noteOfflineLegacyFallback(io?: IoScope | undefined): void {
+    if (offlineFallbackSummaryEmitted) return;
+    offlineFallbackSummaryEmitted = true;
+    emitWarn(io, OFFLINE_FALLBACK_SUMMARY);
+}
+
 function isCacheValid(dir: string, transport?: TemplateTransport): boolean {
     return (transport ?? getTemplateTransport()).isCacheValid(dir);
 }
@@ -646,10 +666,7 @@ function resolveTemplateDirWithIo(
             return cacheDir;
         }
         if (isDirNonEmpty(legacyDir)) {
-            emitWarn(
-                io,
-                `Template not found in cache. Falling back to offline legacy template.`,
-            );
+            noteOfflineLegacyFallback(io);
             return legacyDir;
         }
         throw new Error(

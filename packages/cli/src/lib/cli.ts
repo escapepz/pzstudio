@@ -61,6 +61,7 @@ import {
 import {
     ensureGlobalConfigScaffold,
     migrateGlobalConfigIfNeeded,
+    resetOfflineFallbackSummary,
 } from './templateManager';
 import { setInteractionMode } from './interaction';
 import {
@@ -151,6 +152,10 @@ export async function runInvocationLifecycle(
         // ~/.pzstudio config scaffold in place. Fast and silent on the
         // happy path: an existing config.json is left untouched.
         ensureGlobalConfigScaffold();
+        // d24-F1: the offline legacy-fallback summary warns once per
+        // invocation, so a fresh `new` bootstrap reports a single honest
+        // line instead of one duplicate warn per template category.
+        resetOfflineFallbackSummary();
         facade.writeInteractionMode(ctx.interactionMode);
         let invocation;
         if (cmdName !== undefined || options?.flags !== undefined) {
