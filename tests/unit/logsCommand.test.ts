@@ -329,4 +329,98 @@ describe('pzstudio logs command', () => {
         const registry = await import('../../packages/cli/src/lib/registry');
         expect(registry.getCommand('logs')).toBeDefined();
     });
+
+    it('9. the wren fixture: KahluaException-only continuation names the project lua and is attributed (d24-B6)', async () => {
+        // The day24 synthetic console.txt (gameless VM, roster gap #2):
+        // default <home>/Zomboid/console.txt, a project mod whose entry
+        // lua basename the KahluaException continuation names, no Lua
+        // frames, one unclassified ERROR line (exit 1 contract).
+        const projectPath = join(fakeHome(), 'project');
+        fs.mkdirSync(
+            join(
+                projectPath,
+                'agent_probe_mod',
+                '42',
+                'media',
+                'lua',
+                'client',
+                'agent_probe_mod',
+            ),
+            { recursive: true },
+        );
+        fs.writeFileSync(
+            join(projectPath, 'project.json'),
+            JSON.stringify({
+                workshop: {
+                    title: 'Wren Workshop',
+                    visibility: 'public',
+                    tags: [],
+                },
+                mods: {
+                    agent_probe_mod: {
+                        name: 'Agent Probe Mod',
+                        description: 'probe mod',
+                    },
+                },
+                excludes: [],
+                schemaVersion: 2,
+            }),
+            'utf-8',
+        );
+        fs.writeFileSync(
+            join(
+                projectPath,
+                'agent_probe_mod',
+                '42',
+                'media',
+                'lua',
+                'client',
+                'agent_probe_mod',
+                'agent_probe_mod_entry.lua',
+            ),
+            'local M = {}\nreturn M\n',
+            'utf-8',
+        );
+        const zombieDir = join(fakeHome(), 'Zomboid');
+        fs.mkdirSync(zombieDir, { recursive: true });
+        fs.writeFileSync(
+            join(zombieDir, 'console.txt'),
+            [
+                'LOG  : Core   f:1> 21-11-2026 03:02:01.123 [main] version 42.11.0',
+                'LOG  : Mod    f:2> loading agent_probe_mod',
+                'LOG  : Mod    f:3> mod "Wren Workshop Mod" overrides /home/vmware/pz-sweep/workshop/agent_probe_mod',
+                'LOG  : Mod    f:4> refusing to list snooper_mod',
+                'ERROR: LuaManager  f:5> stack traceback:',
+                '\tse.krka.kahlua.vm.KahluaException: agent_probe_mod_entry.lua:12: attempt to index a nil value at Lua.',
+                'ERROR: LuaManager  f:6> unknown mystery failure line',
+                'LOG  : Core   f:7> GameThread exited.',
+                '',
+            ].join('\n'),
+            'utf-8',
+        );
+
+        const caught = await runLogs(['--json', '--project', projectPath]);
+
+        expect(caught).toBeInstanceOf(CliError);
+        const envelope = jsonEnvelopes()[0];
+        expect(envelope.schemaVersion).toBe(1);
+        expect(envelope.command).toBe('logs');
+        expect(envelope.result.status).toBe('error');
+        const findingsArr = envelope.result.findings;
+        expect(findingsArr.length).toBeGreaterThan(0);
+        // The day24 leg's attribution assert: a lua-syntax-error finding
+        // naming the project lua basename or the owning mod.
+        const attributed = findingsArr.filter(
+            (f: any) =>
+                f.category === 'lua-syntax-error' &&
+                ((f.message ?? '').includes('agent_probe_mod_entry.lua') ||
+                    (f.modId ?? '') === 'agent_probe_mod'),
+        );
+        expect(attributed.length).toBeGreaterThan(0);
+        expect(attributed[0]).toMatchObject({
+            modId: 'agent_probe_mod',
+            line: 12,
+        });
+        expect(attributed[0].sourceFile).toContain('agent_probe_mod_entry.lua');
+    });
 });

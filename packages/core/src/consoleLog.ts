@@ -533,11 +533,18 @@ async function attributeFindings(
         }
 
         if (finding.sourceFile === undefined && contextMods.length > 0) {
-            const frames = attributionFrames(
-                finding,
-                entryByLine.get(finding.firstLine),
-            );
-            const basename = frames.find((frame) => frame.file)?.file;
+            const entry = entryByLine.get(finding.firstLine);
+            const frames = attributionFrames(finding, entry);
+            let basename = frames.find((frame) => frame.file)?.file;
+            if (basename === undefined) {
+                // d24-B6: a stack-trace envelope whose only continuation is
+                // the KahluaException headline (no Lua frames, no SEVERE
+                // full path) still names a real project lua basename —
+                // feed it into the basename tier like a frame file.
+                basename = extractKahluaException(
+                    entry?.continuations ?? [],
+                )?.basename;
+            }
             if (basename !== undefined) {
                 const owners = (await ensureBasenameIndex()).get(
                     basename.toLowerCase(),

@@ -519,6 +519,85 @@ describe('consoleLog analyzeConsoleLog basename tier', () => {
     });
 });
 
+/**
+ * d24-B6 pin: the wren day24 step 55-56 fixture shape — a plain
+ * `stack traceback:` envelope whose ONLY continuation is the
+ * KahluaException headline naming a real project lua basename (no Lua
+ * frames, no SEVERE full path). The analyzer must still classify the
+ * block as lua-syntax-error AND attribute it via the basename tier
+ * against the open project's sources.
+ */
+describe('consoleLog analyzeConsoleLog KahluaException-only shape (d24-B6)', () => {
+    const WREN_KAHLUA_BLOCK = [
+        'ERROR: LuaManager  f:5> stack traceback:',
+        '\tse.krka.kahlua.vm.KahluaException: agent_probe_mod_entry.lua:12: attempt to index a nil value at Lua.',
+    ];
+    const AGENT_ENTRY_URI =
+        'file:///proj/agent_probe_mod/42/media/lua/client/agent_probe_mod/agent_probe_mod_entry.lua';
+    const AGENT_CONTEXT: ConsoleLogProjectContext = {
+        mods: [
+            {
+                modId: 'agent_probe_mod',
+                displayName: 'Agent Probe Mod',
+                sourceRootUri: 'file:///proj/agent_probe_mod',
+            },
+        ],
+    };
+
+    async function writeWrenSession(
+        fs: FakeProjectFileSystem,
+    ): Promise<string> {
+        return writeLog(fs, [
+            'LOG  : Core   f:1> 21-11-2026 03:02:01.123 [main] version 42.11.0',
+            'LOG  : Mod    f:2> loading agent_probe_mod',
+            'LOG  : Mod    f:3> mod "Wren Workshop Mod" overrides /home/vmware/pz-sweep/workshop/agent_probe_mod',
+            'LOG  : Mod    f:4> refusing to list snooper_mod',
+            ...WREN_KAHLUA_BLOCK,
+            'ERROR: LuaManager  f:6> unknown mystery failure line',
+            'LOG  : Core   f:7> GameThread exited.',
+        ]);
+    }
+
+    it('classifies the wren KahluaException-only continuation and attributes it to the owning mod', async () => {
+        const fs = new FakeProjectFileSystem();
+        const logUri = await writeWrenSession(fs);
+        await fs.writeText(AGENT_ENTRY_URI, 'local M = {}\nreturn M\n');
+
+        const report = await analyzeConsoleLog(fs, logUri, AGENT_CONTEXT);
+
+        const syntax = report.findings.find(
+            (finding) => finding.category === 'lua-syntax-error',
+        );
+        expect(syntax, 'the exception block is classified').toBeDefined();
+        expect(syntax).toMatchObject({
+            severity: 'error',
+            message: 'attempt to index a nil value',
+            line: 12,
+            modId: 'agent_probe_mod',
+            sourceFile: AGENT_ENTRY_URI,
+        });
+    });
+
+    it('stays classified and unattributed when no context mod owns the basename (never misattributed)', async () => {
+        const fs = new FakeProjectFileSystem();
+        const logUri = await writeWrenSession(fs);
+
+        const report = await analyzeConsoleLog(fs, logUri);
+
+        const syntax = report.findings.find(
+            (finding) => finding.category === 'lua-syntax-error',
+        );
+        expect(syntax, 'the exception block is still classified').toBeDefined();
+        expect(syntax).toMatchObject({
+            severity: 'error',
+            message: 'attempt to index a nil value',
+            line: 12,
+        });
+        expect(syntax?.modId).toBeUndefined();
+        expect(syntax?.sourceFile).toBeUndefined();
+    });
+});
+
 describe('consoleLog analyzeConsoleLog display-name tier', () => {
     it('attributes via the B41 `| MOD:` frame owner resolved against context display names', async () => {
         const fs = new FakeProjectFileSystem();
