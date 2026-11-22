@@ -207,10 +207,12 @@ check(
     })(),
 );
 
-// Pure invocation leaves no ~/.pzstudio in the isolated home
+// Pure invocation scaffolds the user config in the isolated home
+// (d17-U5 contract, pinned by c6d375e0a: every front-door invocation
+// ensures ~/.pzstudio/config.json exists — silent, fast, quiet stdout)
 check(
-    'pure invocation leaves no ~/.pzstudio',
-    !existsSync(join(ISOLATED_HOME, '.pzstudio')),
+    'pure invocation scaffolds ~/.pzstudio/config.json',
+    existsSync(join(ISOLATED_HOME, '.pzstudio', 'config.json')),
 );
 
 // ─── 3. Library (/api) smoke ────────────────────────────────────────────────
