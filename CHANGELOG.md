@@ -83,6 +83,27 @@ tool-only releases. Game compatibility is declared separately in
   `pzstudio rename mymod MyMod`): the slot reconcile prunes slot-only
   entries before copying, and a fresh slot's copy marker is seeded before
   syncing — so an aborted pass cannot poison the slot.
+- **Migration stamps `schemaVersion` and maps legacy workshop
+  visibility**: the migrated output carries the stamped version, so the
+  follow-up chain — `doctor` after `migrate`, then `build` and `rename`
+  — no longer blocks on migrated legacy projects.
+- **Every front-door invocation scaffolds `~/.pzstudio/config.json`** —
+  `--version` and `--help` included — so the user config always exists
+  before any command runs.
+- **Offline template bootstrap emits one summary warning** instead of
+  four duplicate notices, and `update` reports the honest per-category
+  `legacy-fallback` state and an honest aggregate line instead of a
+  false "refreshed successfully" when the refresh cannot run offline.
+- **`workshop-vdf` parses its eight documented value flags** — they were
+  declared without `takesValue`, so `--item <dir>` exited 2 with "too
+  many arguments"; `item`, `out`, `login`, `id`, `appid`, `title`,
+  `visibility` and `changenote` now take values.
+- **Build determinism is pinned by tests**: `build` → `clean` → `build`
+  is byte-identical modulo the ownership marker (the sweep's
+  determinism finding was harness-side — the product is deterministic).
+- **Console-log findings attribute a `KahluaException`-only
+  continuation** — a stack segment with no Lua frames — to its owning
+  mod via the basename tier.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 
