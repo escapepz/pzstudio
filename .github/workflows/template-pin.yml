@@ -11,6 +11,11 @@ name: Template pin (.template-legacy)
 #     the index: the worktree is never swept in, and no submodule content is
 #     ever checked out or needed.
 #
+# Tag-mode entries pin the tag of the repo's latest GitHub release (the
+# releases/latest API, which excludes drafts and prereleases by definition);
+# a repo with no releases keeps its current pin, and any other gh failure
+# fails the run via exit 2.
+#
 # At most one PR is ever in flight: the gate skips the run when an open
 # template-pin PR exists, the concurrency group serializes runs, and every
 # run resets the chore/template-pin branch onto the base before applying.

@@ -45,6 +45,155 @@ describe('parseLsRemoteTags', () => {
     });
 });
 
+describe('parseOwnerRepo', () => {
+    it('extracts owner/repo from https and ssh GitHub urls', () => {
+        expect(
+            pin.parseOwnerRepo(
+                'https://github.com/escapepz/pzstudio-template-project',
+            ),
+        ).toBe('escapepz/pzstudio-template-project');
+        expect(pin.parseOwnerRepo('https://github.com/escapepz/repo.git')).toBe(
+            'escapepz/repo',
+        );
+        expect(pin.parseOwnerRepo('https://github.com/escapepz/repo/')).toBe(
+            'escapepz/repo',
+        );
+        expect(pin.parseOwnerRepo('git@github.com:escapepz/repo.git')).toBe(
+            'escapepz/repo',
+        );
+    });
+    it('returns undefined for non-GitHub urls', () => {
+        expect(
+            pin.parseOwnerRepo('https://example.com/project'),
+        ).toBeUndefined();
+        expect(
+            pin.parseOwnerRepo('https://gitlab.com/group/repo'),
+        ).toBeUndefined();
+    });
+});
+
+interface FakeGhOptions {
+    tagByUrl?: Record<string, string | null>;
+    rawByUrl?: Record<
+        string,
+        { status: number; stdout: string; stderr: string }
+    >;
+    failByUrl?: Record<string, string>;
+}
+
+function makeFakeGh(options: FakeGhOptions = {}) {
+    const calls: string[][] = [];
+    const runner = (args: string[]) => {
+        calls.push(args);
+        const endpoint = args[1];
+        for (const [key, raw] of Object.entries(options.rawByUrl ?? {})) {
+            if (endpoint.includes(key)) return raw;
+        }
+        for (const [key, stderr] of Object.entries(options.failByUrl ?? {})) {
+            if (endpoint.includes(key)) {
+                return { status: 1, stdout: '', stderr };
+            }
+        }
+        for (const [key, tag] of Object.entries(options.tagByUrl ?? {})) {
+            if (endpoint.includes(key)) {
+                if (tag === null) {
+                    return {
+                        status: 1,
+                        stdout: '',
+                        stderr: 'gh: Not Found (HTTP 404)',
+                    };
+                }
+                return { status: 0, stdout: `${tag}\n`, stderr: '' };
+            }
+        }
+        // An unconfigured endpoint answers empty: fetchLatestReleaseTag
+        // treats that as a malformed response and throws, so tests cannot
+        // pass because of an accidentally consulted gh call.
+        return { status: 0, stdout: '', stderr: '' };
+    };
+    return { runner, calls };
+}
+
+describe('fetchLatestReleaseTag', () => {
+    const url = 'https://github.com/escapepz/t-project';
+    const endpoint = 'repos/escapepz/t-project/releases/latest';
+
+    it('returns the release tag from the releases/latest call', () => {
+        const gh = makeFakeGh({ tagByUrl: { 't-project': '42.22.0' } });
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.22.0');
+        expect(gh.calls).toEqual([['api', endpoint, '--jq', '.tag_name']]);
+    });
+
+    it('tolerates a JSON-quoted --jq value', () => {
+        const gh = makeFakeGh({
+            rawByUrl: {
+                't-project': { status: 0, stdout: '"42.22.0"\n', stderr: '' },
+            },
+        });
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.22.0');
+    });
+
+    it('returns undefined on HTTP 404 (no releases)', () => {
+        const gh = makeFakeGh({ tagByUrl: { 't-project': null } });
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBeUndefined();
+        expect(gh.calls).toEqual([['api', endpoint, '--jq', '.tag_name']]);
+    });
+
+    it('throws on auth and rate-limit failures (non-404)', () => {
+        const auth = makeFakeGh({
+            failByUrl: { 't-project': 'gh: Bad credentials (HTTP 401)' },
+        });
+        expect(() => pin.fetchLatestReleaseTag(auth.runner, url)).toThrow(
+            /Bad credentials/,
+        );
+        const limit = makeFakeGh({
+            failByUrl: {
+                't-project': 'gh: API rate limit exceeded (HTTP 403)',
+            },
+        });
+        expect(() => pin.fetchLatestReleaseTag(limit.runner, url)).toThrow(
+            /rate limit/,
+        );
+    });
+
+    it('throws on network failures', () => {
+        const gh = makeFakeGh({
+            failByUrl: {
+                't-project':
+                    'gh: dial tcp: lookup api.github.com: no such host',
+            },
+        });
+        expect(() => pin.fetchLatestReleaseTag(gh.runner, url)).toThrow(
+            /dial tcp/,
+        );
+    });
+
+    it('throws on an empty or malformed response', () => {
+        const empty = makeFakeGh({
+            rawByUrl: { 't-project': { status: 0, stdout: '\n', stderr: '' } },
+        });
+        expect(() => pin.fetchLatestReleaseTag(empty.runner, url)).toThrow(
+            /malformed/,
+        );
+        const nullTag = makeFakeGh({
+            rawByUrl: {
+                't-project': { status: 0, stdout: 'null\n', stderr: '' },
+            },
+        });
+        expect(() => pin.fetchLatestReleaseTag(nullTag.runner, url)).toThrow(
+            /malformed/,
+        );
+    });
+
+    it('throws when the url is not a GitHub repo url', () => {
+        const gh = makeFakeGh();
+        expect(() =>
+            pin.fetchLatestReleaseTag(gh.runner, 'https://example.com/project'),
+        ).toThrow(/GitHub/);
+        expect(gh.calls).toEqual([]);
+    });
+});
+
 describe('resolvePin tag mode', () => {
     const entries = pin.parseLsRemoteTags(
         [
@@ -59,27 +208,27 @@ describe('resolvePin tag mode', () => {
         ].join('\n'),
     );
 
-    it('picks semver-highest numeric tag and uses the peeled sha for annotated tags', () => {
-        expect(pin.resolvePin(entries, 'tag')).toEqual({
-            sha: '6666666666666666666666666666666666666666',
-            source: 'refs/tags/42.22.0-20261109-1902',
+    it('pins exactly the latest-release tag and uses the peeled sha for annotated tags', () => {
+        expect(pin.resolvePin(entries, 'tag', '42.13.1')).toEqual({
+            sha: '2222222222222222222222222222222222222222',
+            source: 'latest release 42.13.1',
         });
     });
-    it('suffix tags lose to the plain version', () => {
-        const few = pin.parseLsRemoteTags(
-            [
-                '1111111111111111111111111111111111111111\trefs/tags/42.13.1',
-                '2222222222222222222222222222222222222222\trefs/tags/42.13.1^{}',
-                '3333333333333333333333333333333333333333\trefs/tags/42.13.1-simple',
-            ].join('\n'),
-        );
-        expect(pin.resolvePin(few, 'tag')!.sha).toBe(
-            '2222222222222222222222222222222222222222',
+    it('resolves a suffixed release tag exactly (no numeric comparison)', () => {
+        expect(pin.resolvePin(entries, 'tag', '42.22.0-20261109-1902')).toEqual(
+            {
+                sha: '6666666666666666666666666666666666666666',
+                source: 'latest release 42.22.0-20261109-1902',
+            },
         );
     });
-    it('returns undefined when no numeric tag exists', () => {
-        const none = pin.parseLsRemoteTags('aaaa\trefs/tags/default');
-        expect(pin.resolvePin(none, 'tag')).toBeUndefined();
+    it('throws when the release tag has no ls-remote entry', () => {
+        expect(() => pin.resolvePin(entries, 'tag', '42.99.0')).toThrow(
+            /42\.99\.0/,
+        );
+    });
+    it('throws when no latest-release tag is given', () => {
+        expect(() => pin.resolvePin(entries, 'tag')).toThrow();
     });
 });
 
@@ -109,6 +258,10 @@ const LS_TREE_OUTPUT = [
 const URL_BY_NAME: Record<string, string> = {};
 for (const entry of pin.loadConfig()) {
     URL_BY_NAME[entry.name] = entry.url;
+}
+
+function ghKeyFor(name: string) {
+    return URL_BY_NAME[name].replace('https://github.com/escapepz/', '');
 }
 
 interface FakeGitOptions {
@@ -217,37 +370,102 @@ describe('computeUpdates', () => {
     const config = [
         {
             name: '.template-project',
-            url: 'https://example.com/project',
+            url: 'https://github.com/escapepz/t-project',
             mode: 'tag',
         },
         {
             name: '.template-mod',
-            url: 'https://example.com/mod',
+            url: 'https://github.com/escapepz/t-mod',
             mode: 'tag',
         },
         {
             name: '.template-workshop',
-            url: 'https://example.com/workshop',
+            url: 'https://github.com/escapepz/t-workshop',
             mode: 'branch',
         },
     ];
 
-    it('flags newer remotes, keeps exact pins, skips unresolvable repos', () => {
+    it('flags newer remotes from the latest release, keeps exact pins, skips unresolvable repos', () => {
         const fake = makeFakeGit({
             lsTree: LS_TREE_OUTPUT,
             lsRemoteByUrl: {
-                'https://example.com/project': `${NEWER_PROJECT_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
-                'https://example.com/mod': `${MOD_SHA}\trefs/tags/42.22.0\n`,
+                'https://github.com/escapepz/t-project': `${NEWER_PROJECT_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
+                'https://github.com/escapepz/t-mod': `${MOD_SHA}\trefs/tags/42.22.0\n`,
             },
         });
-        expect(pin.computeUpdates(fake.runner, config)).toEqual([
+        const gh = makeFakeGh({
+            tagByUrl: {
+                't-project': '42.22.0-20261109-1902',
+                't-mod': '42.22.0',
+            },
+        });
+        expect(pin.computeUpdates(fake.runner, config, gh.runner)).toEqual({
+            updates: [
+                {
+                    name: '.template-project',
+                    from: PROJECT_SHA,
+                    to: NEWER_PROJECT_SHA,
+                    source: 'latest release 42.22.0-20261109-1902',
+                },
+            ],
+            notes: [],
+        });
+    });
+
+    it('uses the peeled sha of the latest-release annotated tag', () => {
+        const fake = makeFakeGit({
+            lsTree: LS_TREE_OUTPUT,
+            lsRemoteByUrl: {
+                'https://github.com/escapepz/t-project': `4444444444444444444444444444444444444444\trefs/tags/42.22.0\n${NEWER_PROJECT_SHA}\trefs/tags/42.22.0^{}\n`,
+                'https://github.com/escapepz/t-mod': `${MOD_SHA}\trefs/tags/42.22.0\n`,
+            },
+        });
+        const gh = makeFakeGh({
+            tagByUrl: { 't-project': '42.22.0', 't-mod': '42.22.0' },
+        });
+        const { updates } = pin.computeUpdates(fake.runner, config, gh.runner);
+        expect(updates).toEqual([
             {
                 name: '.template-project',
                 from: PROJECT_SHA,
                 to: NEWER_PROJECT_SHA,
-                source: 'refs/tags/42.22.0-20261109-1902',
+                source: 'latest release 42.22.0',
             },
         ]);
+    });
+
+    it('notes a tag repo with no releases and emits no update for it', () => {
+        const fake = makeFakeGit({
+            lsTree: LS_TREE_OUTPUT,
+            lsRemoteByUrl: {
+                'https://github.com/escapepz/t-project': `${NEWER_PROJECT_SHA}\trefs/tags/42.22.0\n`,
+                'https://github.com/escapepz/t-mod': `${MOD_SHA}\trefs/tags/42.22.0\n`,
+            },
+        });
+        const gh = makeFakeGh({
+            tagByUrl: { 't-project': null, 't-mod': '42.22.0' },
+        });
+        expect(pin.computeUpdates(fake.runner, config, gh.runner)).toEqual({
+            updates: [],
+            notes: ['- .template-project: (no releases)'],
+        });
+    });
+
+    it('propagates gh api failures instead of keeping the stale pin', () => {
+        const fake = makeFakeGit({
+            lsTree: LS_TREE_OUTPUT,
+            lsRemoteByUrl: {
+                'https://github.com/escapepz/t-project': `${NEWER_PROJECT_SHA}\trefs/tags/42.22.0\n`,
+            },
+        });
+        const gh = makeFakeGh({
+            failByUrl: {
+                't-project': 'gh: API rate limit exceeded (HTTP 403)',
+            },
+        });
+        expect(() =>
+            pin.computeUpdates(fake.runner, config, gh.runner),
+        ).toThrow(/rate limit/);
     });
 });
 
@@ -257,7 +475,7 @@ describe('applyUpdates', () => {
             name: '.template-project',
             from: PROJECT_SHA,
             to: NEWER_PROJECT_SHA,
-            source: 'refs/tags/42.22.0-20261109-1902',
+            source: 'latest release 42.22.0-20261109-1902',
         },
         {
             name: '.template-workshop',
@@ -305,16 +523,26 @@ describe('main', () => {
         });
     }
 
+    function releaseTagFor(
+        names: string[],
+        tag: string = '42.22.0-20261109-1902',
+    ) {
+        return makeFakeGh({
+            tagByUrl: Object.fromEntries(names.map((n) => [ghKeyFor(n), tag])),
+        });
+    }
+
     it('--check exits 1 and lists pending updates', () => {
         const fake = fakeRunnerFor({
             '.template-project': NEWER_PROJECT_SHA,
             '.template-mod': MOD_SHA,
         });
+        const gh = releaseTagFor(['.template-project', '.template-mod']);
         const logs = captureLogs(() => {
-            expect(pin.main(['--check'], fake.runner)).toBe(1);
+            expect(pin.main(['--check'], fake.runner, gh.runner)).toBe(1);
         });
         expect(logs).toContain(
-            `- .template-project: ${PROJECT_SHA} → ${NEWER_PROJECT_SHA} (refs/tags/42.22.0-20261109-1902)`,
+            `- .template-project: ${PROJECT_SHA} → ${NEWER_PROJECT_SHA} (latest release 42.22.0-20261109-1902)`,
         );
     });
 
@@ -323,16 +551,54 @@ describe('main', () => {
             '.template-project': PROJECT_SHA,
             '.template-mod': MOD_SHA,
         });
+        const gh = releaseTagFor(['.template-project', '.template-mod']);
         const logs = captureLogs(() => {
-            expect(pin.main(['--check'], fake.runner)).toBe(0);
+            expect(pin.main(['--check'], fake.runner, gh.runner)).toBe(0);
         });
         expect(logs.every((line) => !line.startsWith('- '))).toBe(true);
     });
 
-    it('default mode applies pending updates and prints a summary', () => {
-        const fake = fakeRunnerFor({ '.template-project': NEWER_PROJECT_SHA });
+    it('--check prints (no releases) notes without flagging an update', () => {
+        const fake = fakeRunnerFor({
+            '.template-project': PROJECT_SHA,
+            '.template-mod': MOD_SHA,
+        });
+        const gh = makeFakeGh({
+            tagByUrl: {
+                [ghKeyFor('.template-project')]: null,
+                [ghKeyFor('.template-mod')]: '42.22.0-20261109-1902',
+            },
+        });
         const logs = captureLogs(() => {
-            expect(pin.main([], fake.runner)).toBe(0);
+            expect(pin.main(['--check'], fake.runner, gh.runner)).toBe(0);
+        });
+        expect(logs).toContain('- .template-project: (no releases)');
+    });
+
+    it('exits 2 when the latest-release lookup fails', () => {
+        const fake = fakeRunnerFor({
+            '.template-project': NEWER_PROJECT_SHA,
+        });
+        const gh = makeFakeGh({
+            failByUrl: {
+                [ghKeyFor('.template-project')]:
+                    'gh: API rate limit exceeded (HTTP 403)',
+            },
+        });
+        const errs = captureStream('error', () => {
+            expect(pin.main(['--check'], fake.runner, gh.runner)).toBe(2);
+        });
+        expect(errs.some((line) => line.includes('rate limit'))).toBe(true);
+    });
+
+    it('default mode applies pending updates and prints a summary', () => {
+        const fake = fakeRunnerFor({
+            '.template-project': NEWER_PROJECT_SHA,
+            '.template-mod': MOD_SHA,
+        });
+        const gh = releaseTagFor(['.template-project', '.template-mod']);
+        const logs = captureLogs(() => {
+            expect(pin.main([], fake.runner, gh.runner)).toBe(0);
         });
         expect(fake.calls).toContainEqual([
             'update-index',
@@ -342,7 +608,7 @@ describe('main', () => {
         expect(logs).toContain('Pinned 1 template(s)');
     });
 
-    it('unknown flag prints usage and exits 2 without running git', () => {
+    it('unknown flag prints usage and exits 2 without running git or gh', () => {
         const fake = makeFakeGit();
         const logs = captureLogs(() => {
             expect(pin.main(['--bogus'], fake.runner)).toBe(2);
@@ -363,8 +629,14 @@ describe('main', () => {
             },
             forEachRefOut: FOR_EACH_REF_OUT,
         });
+        const gh = makeFakeGh({
+            tagByUrl: {
+                [ghKeyFor('.template-project')]: '42.22.0-20261109-1902',
+                [ghKeyFor('.template-mod')]: '42.21.0',
+            },
+        });
         const logs = captureLogs(() => {
-            expect(pin.main(['--sync'], fake.runner)).toBe(0);
+            expect(pin.main(['--sync'], fake.runner, gh.runner)).toBe(0);
         });
         expect(
             logs.filter((line) => line.startsWith('- Synced ')),
@@ -403,10 +675,11 @@ const OLD_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
 const LANG_SHA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const FOR_EACH_REF_OUT = 'delete refs/remotes/origin/main\n';
 
+const SYNC_URL = 'https://github.com/escapepz/t-project';
 const SYNC_CONFIG = [
     {
         name: '.template-project',
-        url: 'https://example.com/project',
+        url: SYNC_URL,
         mode: 'tag',
     },
 ];
@@ -414,24 +687,30 @@ const SYNC_CONFIG = [
 const SYNC_DIR = '.template-legacy/.template-project';
 
 function fakeForPin(revParse: { status?: number; stdout?: string }) {
-    return makeFakeGit({
+    const fake = makeFakeGit({
         lsRemoteByUrl: {
-            'https://example.com/project': `${PIN_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
+            [SYNC_URL]: `${PIN_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
         },
         revParseByDir: { [SYNC_DIR]: revParse },
         forEachRefOut: FOR_EACH_REF_OUT,
     });
+    const gh = makeFakeGh({
+        tagByUrl: { 't-project': '42.22.0-20261109-1902' },
+    });
+    return { fake, gh };
 }
 
 describe('syncSubmodules', () => {
     it('initializes a missing submodule at depth 1, moves it to the pin, purges', () => {
-        const fake = fakeForPin({ status: 128 });
+        const { fake, gh } = fakeForPin({ status: 128 });
         const logs = captureLogs(() => {
-            expect(pin.syncSubmodules(fake.runner, SYNC_CONFIG)).toBe(1);
+            expect(
+                pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner),
+            ).toBe(1);
         });
         expect(logs).toContain(`- Synced .template-project (${PIN_SHA})`);
         expect(fake.calls).toEqual([
-            ['ls-remote', 'https://example.com/project'],
+            ['ls-remote', SYNC_URL],
             ['-C', SYNC_DIR, '--git-dir=.git', 'rev-parse', 'HEAD'],
             ['submodule', 'update', '--init', '--depth', '1', '--', SYNC_DIR],
             [
@@ -462,13 +741,15 @@ describe('syncSubmodules', () => {
     });
 
     it('only purges when the checkout already sits at the pinned sha', () => {
-        const fake = fakeForPin({ status: 0, stdout: `${PIN_SHA}\n` });
+        const { fake, gh } = fakeForPin({ status: 0, stdout: `${PIN_SHA}\n` });
         const logs = captureLogs(() => {
-            expect(pin.syncSubmodules(fake.runner, SYNC_CONFIG)).toBe(0);
+            expect(
+                pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner),
+            ).toBe(0);
         });
         expect(logs).toEqual([]);
         expect(fake.calls).toEqual([
-            ['ls-remote', 'https://example.com/project'],
+            ['ls-remote', SYNC_URL],
             ['-C', SYNC_DIR, '--git-dir=.git', 'rev-parse', 'HEAD'],
             [
                 '-C',
@@ -485,13 +766,15 @@ describe('syncSubmodules', () => {
     });
 
     it('fetches the pinned sha at depth 1 and resets when behind, then purges', () => {
-        const fake = fakeForPin({ status: 0, stdout: `${OLD_SHA}\n` });
+        const { fake, gh } = fakeForPin({ status: 0, stdout: `${OLD_SHA}\n` });
         const logs = captureLogs(() => {
-            expect(pin.syncSubmodules(fake.runner, SYNC_CONFIG)).toBe(1);
+            expect(
+                pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner),
+            ).toBe(1);
         });
         expect(logs).toContain(`- Synced .template-project (${PIN_SHA})`);
         expect(fake.calls).toEqual([
-            ['ls-remote', 'https://example.com/project'],
+            ['ls-remote', SYNC_URL],
             ['-C', SYNC_DIR, '--git-dir=.git', 'rev-parse', 'HEAD'],
             [
                 '-C',
@@ -521,9 +804,9 @@ describe('syncSubmodules', () => {
     });
 
     it('pipes the for-each-ref delete list into update-ref --stdin', () => {
-        const fake = fakeForPin({ status: 0, stdout: `${OLD_SHA}\n` });
+        const { fake, gh } = fakeForPin({ status: 0, stdout: `${OLD_SHA}\n` });
         captureLogs(() => {
-            pin.syncSubmodules(fake.runner, SYNC_CONFIG);
+            pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner);
         });
         const index = fake.calls.findIndex((args) => args[2] === 'update-ref');
         expect(index).toBeGreaterThan(-1);
@@ -537,21 +820,60 @@ describe('syncSubmodules', () => {
         expect(fake.runOpts[index]).toEqual({ input: FOR_EACH_REF_OUT });
     });
 
-    it('skips a repo whose pin cannot be resolved, with a warning', () => {
+    it('skips a tag repo with no releases, with a warning', () => {
         const fake = makeFakeGit({
             lsRemoteByUrl: {
-                'https://example.com/project': 'aaaa\trefs/tags/default\n',
+                [SYNC_URL]: `${PIN_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
             },
         });
+        const gh = makeFakeGh({ tagByUrl: { 't-project': null } });
         const warns = captureStream('warn', () => {
-            expect(pin.syncSubmodules(fake.runner, SYNC_CONFIG)).toBe(0);
+            expect(
+                pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner),
+            ).toBe(0);
+        });
+        expect(fake.calls).toEqual([['ls-remote', SYNC_URL]]);
+        expect(warns.some((line) => line.includes('no releases'))).toBe(true);
+    });
+
+    it('skips a branch repo whose pin cannot be resolved, with a warning', () => {
+        const branchConfig = [
+            {
+                name: '.template-workshop',
+                url: 'https://github.com/escapepz/t-workshop',
+                mode: 'branch',
+            },
+        ];
+        const fake = makeFakeGit({
+            lsRemoteByUrl: {
+                'https://github.com/escapepz/t-workshop':
+                    'aaaa\trefs/tags/default\n',
+            },
+        });
+        const gh = makeFakeGh();
+        const warns = captureStream('warn', () => {
+            expect(
+                pin.syncSubmodules(fake.runner, branchConfig, gh.runner),
+            ).toBe(0);
         });
         expect(fake.calls).toEqual([
-            ['ls-remote', 'https://example.com/project'],
+            ['ls-remote', 'https://github.com/escapepz/t-workshop'],
         ]);
-        expect(warns.some((line) => line.includes('.template-project'))).toBe(
+        expect(warns.some((line) => line.includes('pin unresolved'))).toBe(
             true,
         );
+    });
+
+    it('throws when the latest release tag is missing from ls-remote refs', () => {
+        const fake = makeFakeGit({
+            lsRemoteByUrl: {
+                [SYNC_URL]: `${PIN_SHA}\trefs/tags/42.22.0-20261109-1902\n`,
+            },
+        });
+        const gh = makeFakeGh({ tagByUrl: { 't-project': '42.23.0' } });
+        expect(() =>
+            pin.syncSubmodules(fake.runner, SYNC_CONFIG, gh.runner),
+        ).toThrow(/42\.23\.0/);
     });
 });
 
@@ -568,5 +890,13 @@ describe('defaultRunner', () => {
                 .update(content)
                 .digest('hex'),
         );
+    });
+});
+
+describe('defaultGhRunner', () => {
+    it('runs gh and reports status/stdout', () => {
+        const res = pin.defaultGhRunner(['--version']);
+        expect(res.status).toBe(0);
+        expect(res.stdout.startsWith('gh version')).toBe(true);
     });
 });

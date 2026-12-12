@@ -5,6 +5,13 @@
  * (config: scripts/template-pin.json), pin diff vs HEAD, gitlink staging
  * and the CLI entry (--check / apply).
  *
+ * Tag-mode entries pin the repo's latest GitHub release: the winning tag
+ * comes from `gh api repos/<owner>/<repo>/releases/latest` (that endpoint
+ * excludes drafts and prereleases by definition), then the existing
+ * ls-remote machinery maps that exact tag to its sha. A repo with no
+ * releases keeps its current pin; any other gh failure exits 2 — there is
+ * no highest-numeric-tag fallback.
+ *
  * CommonJS on purpose: loaded directly by tests without a build step.
  */
 
@@ -14,11 +21,6 @@ const { spawnSync } = require('child_process');
 
 const DEFAULT_CONFIG_PATH = path.join(__dirname, 'template-pin.json');
 const VALID_MODES = ['tag', 'branch'];
-
-// Numeric release tags only: 42, 42.13, 42.13.1, with an optional suffix
-// after the first hyphen (e.g. 42.22.0-20261109-1902). Applied to the
-// ref's basename.
-const TAG_RE = /^(\d+(?:\.\d+){0,2})(?:-([0-9A-Za-z.-]+))?$/;
 
 /**
  * @typedef {Object} PinConfig
@@ -96,43 +98,84 @@ function parseLsRemoteTags(stdout) {
 }
 
 /**
- * Split a parsed tag version into numeric parts (missing parts are 0).
+ * Extract "<owner>/<repo>" from a GitHub clone url. Accepts the https and
+ * ssh shapes, with an optional trailing `.git` or `/`. Any other shape
+ * (including other forges) returns undefined — callers turn that into an
+ * internal error rather than guessing a repo.
+ * @param {string} url
+ * @returns {string | undefined}
  */
-function versionParts(version) {
-    const parts = version.split('.');
-    return {
-        major: Number(parts[0]) || 0,
-        minor: Number(parts[1]) || 0,
-        patch: Number(parts[2]) || 0,
-    };
+function parseOwnerRepo(url) {
+    const match =
+        /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
+            url,
+        );
+    return match ? `${match[1]}/${match[2]}` : undefined;
 }
 
 /**
- * Order two parsed tags: version numerically first, then plain releases
- * over suffixed ones, then suffixes lexicographically.
+ * @typedef {(args: string[]) =>
+ *     { status: number; stdout: string; stderr: string }} GhRunner
  */
-function compareTags(a, b) {
-    const va = versionParts(a.version);
-    const vb = versionParts(b.version);
-    if (va.major !== vb.major) return va.major - vb.major;
-    if (va.minor !== vb.minor) return va.minor - vb.minor;
-    if (va.patch !== vb.patch) return va.patch - vb.patch;
-    const aPlain = a.suffix === undefined;
-    const bPlain = b.suffix === undefined;
-    if (aPlain !== bPlain) return aPlain ? 1 : -1;
-    if (!aPlain && a.suffix !== b.suffix) {
-        return a.suffix < b.suffix ? -1 : 1;
+
+/**
+ * Resolve the tag of a repo's latest GitHub release via
+ * `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name`. That
+ * endpoint excludes drafts and prereleases by definition, so an unshipped
+ * RC tag can never win the pin.
+ * @param {GhRunner} ghRunner
+ * @param {string} url entry url; owner/repo is parsed from it
+ * @returns {string | undefined} the release tag name, or undefined when the
+ *     repo has no releases (HTTP 404 — the repo's existence is already
+ *     guaranteed by the `git ls-remote` that just succeeded against it)
+ * @throws {Error} on any other failure (gh missing, auth, rate limit,
+ *     network, malformed response) — callers exit 2, never falling back to
+ *     a numeric-tag guess
+ */
+function fetchLatestReleaseTag(ghRunner, url) {
+    const ownerRepo = parseOwnerRepo(url);
+    if (!ownerRepo) {
+        throw new Error(`template pin url is not a GitHub repo url: ${url}`);
     }
-    return 0;
+    const endpoint = `repos/${ownerRepo}/releases/latest`;
+    const res = ghRunner(['api', endpoint, '--jq', '.tag_name']);
+    if (res.status !== 0) {
+        const detail = (res.stderr || res.stdout).trim();
+        // releases/latest answers 404 exactly when the repo (known to exist
+        // via ls-remote) has no published release; every other failure —
+        // auth (401), rate limit (403), network, gh missing — must fail
+        // loudly instead of silently keeping a stale pin.
+        if (detail.includes('HTTP 404')) return undefined;
+        throw new Error(
+            `gh api ${endpoint} failed (${res.status}): ${detail || '(no output)'}`,
+        );
+    }
+    // gh --jq prints the bare string; tolerate a JSON-quoted shape too.
+    let tag = res.stdout.trim();
+    if (tag.length >= 2 && tag.startsWith('"') && tag.endsWith('"')) {
+        try {
+            tag = String(JSON.parse(tag));
+        } catch {
+            throw new Error(`gh api ${endpoint} returned a malformed tag name`);
+        }
+    }
+    if (tag === '' || tag === 'null' || /[\r\n]/.test(tag)) {
+        throw new Error(`gh api ${endpoint} returned a malformed tag name`);
+    }
+    return tag;
 }
 
 /**
  * Resolve a pin to the commit sha to pin against.
  * @param {LsRemoteEntry[]} entries parsed `git ls-remote` output
  * @param {'tag' | 'branch'} mode
- * @returns {{ sha: string; source: string } | undefined}
+ * @param {string} [latestTag] tag mode only: tag_name of the repo's latest
+ *     GitHub release (see fetchLatestReleaseTag)
+ * @returns {{ sha: string; source: string } | undefined} undefined only in
+ *     branch mode when the remote exposes no HEAD/branch; tag mode throws
+ *     instead so an inconsistent remote never silently stalls the pin
  */
-function resolvePin(entries, mode) {
+function resolvePin(entries, mode, latestTag) {
     if (mode === 'branch') {
         const head = entries.find((e) => e.ref === 'HEAD');
         if (head) return { sha: head.sha, source: 'HEAD' };
@@ -140,18 +183,19 @@ function resolvePin(entries, mode) {
         if (branch) return { sha: branch.sha, source: branch.ref };
         return undefined;
     }
-    let best;
-    for (const entry of entries) {
-        const base = entry.ref.slice(entry.ref.lastIndexOf('/') + 1);
-        const match = TAG_RE.exec(base);
-        if (!match) continue;
-        const candidate = { version: match[1], suffix: match[2], entry };
-        if (!best || compareTags(candidate, best) > 0) best = candidate;
+    if (!latestTag) {
+        throw new Error('tag-mode resolution requires a latest-release tag');
     }
-    if (!best) return undefined;
+    const ref = `refs/tags/${latestTag}`;
+    const entry = entries.find((e) => e.ref === ref);
+    if (!entry) {
+        throw new Error(
+            `latest release tag "${latestTag}" has no ${ref} entry in git ls-remote output`,
+        );
+    }
     return {
-        sha: best.entry.peeledSha ?? best.entry.sha,
-        source: best.entry.ref,
+        sha: entry.peeledSha ?? entry.sha,
+        source: `latest release ${latestTag}`,
     };
 }
 
@@ -203,17 +247,23 @@ function readCurrentPins(runner) {
 }
 
 /**
- * Compare every config entry's newest remote ref against the currently
- * pinned sha. Repos whose pin cannot be resolved (e.g. no numeric tag) are
- * skipped; otherwise an update is emitted whenever the remote sha differs
- * from the pinned one (including templates not pinned at all yet).
+ * Compare every config entry's resolved pin against the currently pinned
+ * sha. Tag-mode entries resolve to the repo's latest GitHub release; a repo
+ * with no releases produces a `(no releases)` note and no update, while a
+ * gh api failure throws. Branch-mode entries whose pin cannot be resolved
+ * are skipped silently. An update is emitted whenever the resolved sha
+ * differs from the pinned one (including templates not pinned at all yet).
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
- * @returns {Update[]}
+ * @param {GhRunner} [ghRunner]
+ * @returns {{ updates: Update[]; notes: string[] }} notes are pre-formatted
+ *     report lines for skipped-but-notable entries
+ * @throws {Error} when git or the GitHub API fails (CLI exit 2)
  */
-function computeUpdates(runner, config) {
+function computeUpdates(runner, config, ghRunner = defaultGhRunner) {
     const current = readCurrentPins(runner);
     const updates = [];
+    const notes = [];
     for (const entry of config) {
         const res = runner(['ls-remote', entry.url]);
         if (res.status !== 0) {
@@ -221,8 +271,19 @@ function computeUpdates(runner, config) {
                 `git ls-remote ${entry.url} failed (${res.status}): ${res.stderr.trim()}`,
             );
         }
-        const resolved = resolvePin(parseLsRemoteTags(res.stdout), entry.mode);
-        if (!resolved) continue;
+        const entries = parseLsRemoteTags(res.stdout);
+        let resolved;
+        if (entry.mode === 'tag') {
+            const tag = fetchLatestReleaseTag(ghRunner, entry.url);
+            if (tag === undefined) {
+                notes.push(`- ${entry.name}: (no releases)`);
+                continue;
+            }
+            resolved = resolvePin(entries, entry.mode, tag);
+        } else {
+            resolved = resolvePin(entries, entry.mode);
+            if (!resolved) continue;
+        }
         if (current.get(entry.name) === resolved.sha) continue;
         updates.push({
             name: entry.name,
@@ -231,7 +292,7 @@ function computeUpdates(runner, config) {
             source: resolved.source,
         });
     }
-    return updates;
+    return { updates, notes };
 }
 
 /**
@@ -316,18 +377,21 @@ function purgeSubmoduleRefs(runner, dir) {
 
 /**
  * Materialize depth-1 pinned checkouts under .template-legacy/. Per config
- * entry the pin is resolved from `git ls-remote`; a repo whose pin cannot
- * be resolved is skipped with a warning. A missing checkout is initialized
- * via `submodule update --init --depth 1`; a checkout not at the pin is
- * moved there with a depth-1 fetch + `reset --hard`. Every visited checkout
- * is purged of extra refs/reflogs/objects afterwards. Flat rule: no
- * --recursive anywhere, so nested submodule content (e.g. .libraries) is
- * never pulled. Prints a `- Synced <name> (<sha>)` line per move.
+ * entry the pin is resolved from `git ls-remote` (tag mode: the repo's
+ * latest GitHub release via gh api); a repo with no releases or a branch
+ * repo whose pin cannot be resolved is skipped with a warning. A missing
+ * checkout is initialized via `submodule update --init --depth 1`; a
+ * checkout not at the pin is moved there with a depth-1 fetch +
+ * `reset --hard`. Every visited checkout is purged of extra
+ * refs/reflogs/objects afterwards. Flat rule: no --recursive anywhere, so
+ * nested submodule content (e.g. .libraries) is never pulled. Prints a
+ * `- Synced <name> (<sha>)` line per move.
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
+ * @param {GhRunner} [ghRunner]
  * @returns {number} number of submodules moved to their pin
  */
-function syncSubmodules(runner, config) {
+function syncSubmodules(runner, config, ghRunner = defaultGhRunner) {
     let moved = 0;
     for (const entry of config) {
         const res = runner(['ls-remote', entry.url]);
@@ -336,10 +400,21 @@ function syncSubmodules(runner, config) {
                 `git ls-remote ${entry.url} failed (${res.status}): ${res.stderr.trim()}`,
             );
         }
-        const resolved = resolvePin(parseLsRemoteTags(res.stdout), entry.mode);
-        if (!resolved) {
-            console.warn(`- ${entry.name}: pin unresolved, skipped`);
-            continue;
+        const entries = parseLsRemoteTags(res.stdout);
+        let resolved;
+        if (entry.mode === 'tag') {
+            const tag = fetchLatestReleaseTag(ghRunner, entry.url);
+            if (tag === undefined) {
+                console.warn(`- ${entry.name}: (no releases), skipped`);
+                continue;
+            }
+            resolved = resolvePin(entries, entry.mode, tag);
+        } else {
+            resolved = resolvePin(entries, entry.mode);
+            if (!resolved) {
+                console.warn(`- ${entry.name}: pin unresolved, skipped`);
+                continue;
+            }
         }
         const dir = `.template-legacy/${entry.name}`;
         // --git-dir=.git pins discovery to the submodule's own .git: a plain
@@ -407,13 +482,14 @@ const USAGE = [
 /**
  * CLI entry: `--check` reports pending updates (exit 1 when any exist);
  * `--sync` materializes depth-1 pinned checkouts; the default mode applies
- * the pin updates and prints a summary. Git failures print to stderr and
- * exit 2.
+ * the pin updates and prints a summary. Git or GitHub API failures print
+ * to stderr and exit 2.
  * @param {string[]} argv command-line arguments (no node/script prefix)
  * @param {GitRunner} [runner] git runner; defaults to spawning real git
+ * @param {GhRunner} [ghRunner] gh runner; defaults to spawning real gh
  * @returns {number} process exit code
  */
-function main(argv, runner = defaultRunner) {
+function main(argv, runner = defaultRunner, ghRunner = defaultGhRunner) {
     let check = false;
     let sync = false;
     for (const arg of argv) {
@@ -429,19 +505,22 @@ function main(argv, runner = defaultRunner) {
     try {
         const config = loadConfig();
         if (check) {
-            const updates = computeUpdates(runner, config);
+            const { updates, notes } = computeUpdates(runner, config, ghRunner);
             for (const update of updates) {
                 console.log(
                     `- ${update.name}: ${update.from ?? '(none)'} → ${update.to} (${update.source})`,
                 );
             }
+            for (const note of notes) console.log(note);
             return updates.length ? 1 : 0;
         }
         if (sync) {
-            syncSubmodules(runner, config);
+            syncSubmodules(runner, config, ghRunner);
             return 0;
         }
-        const applied = applyUpdates(runner, computeUpdates(runner, config));
+        const { updates, notes } = computeUpdates(runner, config, ghRunner);
+        for (const note of notes) console.log(note);
+        const applied = applyUpdates(runner, updates);
         console.log(`Pinned ${applied} template(s)`);
         return 0;
     } catch (err) {
@@ -477,9 +556,31 @@ function defaultRunner(args, opts) {
     };
 }
 
+/**
+ * Real GhRunner: spawns `gh` with piped stdout/stderr. Spawn failures
+ * (gh missing, timeout) surface as status -1 with the error message on
+ * stderr so callers fail loudly instead of silently skipping the entry.
+ * @param {string[]} args
+ * @returns {{ status: number; stdout: string; stderr: string }}
+ */
+function defaultGhRunner(args) {
+    const res = spawnSync('gh', args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 120_000,
+    });
+    return {
+        status: res.status ?? -1,
+        stdout: res.stdout ?? '',
+        stderr: res.stderr || (res.error ? res.error.message : ''),
+    };
+}
+
 module.exports = {
     loadConfig,
     parseLsRemoteTags,
+    parseOwnerRepo,
+    fetchLatestReleaseTag,
     resolvePin,
     readCurrentPins,
     computeUpdates,
@@ -487,6 +588,7 @@ module.exports = {
     syncSubmodules,
     main,
     defaultRunner,
+    defaultGhRunner,
 };
 
 if (require.main === module) {
