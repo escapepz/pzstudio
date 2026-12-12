@@ -52,7 +52,8 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 10
         env:
-            # gh (pr list / label create / pr create) authenticates via GH_TOKEN.
+            # gh (the script's `gh api` call / pr list / label create / pr create)
+            # authenticates via GH_TOKEN.
             GH_TOKEN: ${{ github.token }}
             # The dispatch input reaches bash only through this env var —
             # never interpolated straight into a run block, where a crafted
@@ -93,11 +94,11 @@ jobs:
 
             - name: Fail loudly on script internal errors
               if: steps.check.outputs.code == '2'
-              # exit 2 is the script's "internal error" (repo renamed/404,
-              # ls-remote blocked, ...). continue-on-error swallowed the check
-              # step's outcome, so only this step can fail the run: exit 2
-              # must never fall through to the gate below, which would end
-              # the run GREEN while pinning silently stalls.
+              # exit 2 is the script's "internal error" (repo renamed,
+              # ls-remote blocked, gh api failed, ...). continue-on-error
+              # swallowed the check step's outcome, so only this step can fail
+              # the run: exit 2 must never fall through to the gate below,
+              # which would end the run GREEN while pinning silently stalls.
               run: |
                   echo "::error::pin-template-legacy.js --check failed with an internal error (exit 2); pinning is stalled and needs attention."
                   exit 1

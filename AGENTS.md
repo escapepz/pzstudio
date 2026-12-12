@@ -32,10 +32,11 @@ On Windows 10:
   `-next.<timestamp>` staging tags live on the dev line mid-cycle.
 - **Worktrees mirror branch names.** The main checkout stays on `main` as
   the hub; the dev worktree lives at `../pzstudio.worktrees/42.22.0-dev`.
-  One-time setup — `node scripts/pin-template-legacy.js --sync`, then
-  `pnpm install`, then `pnpm build` (tests pin `pzstudio-cli` to
-  `packages/cli/dist`). Never `--recursive` — flat rule: `.libraries`
-  inside `.template-project` must not be pulled in this repo (the
+  One-time setup — `node scripts/pin-template-legacy.js --sync` (tag-mode
+  pins resolve from the GitHub latest release, so `gh` must be installed and
+  authenticated), then `pnpm install`, then `pnpm build` (tests pin
+  `pzstudio-cli` to `packages/cli/dist`). Never `--recursive` — flat rule:
+  `.libraries` inside `.template-project` must not be pulled in this repo (the
   submodules are shallow, `shallow = true` in `.gitmodules`). After
   merging a `template-pin` PR run the sync again; plain
   `git submodule update` deepens history — do not use it. An existing
