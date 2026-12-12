@@ -98,8 +98,13 @@ describe('real env: project discovery contract', () => {
 
         const version = await workspace.run(['--version']);
         expect(version.exitCode).toBe(0);
-        // A pure invocation must not create the config store.
-        expect(workspace.exists('.pzstudio', 'home')).toBe(false);
+        // The d17-U5 front-door contract (the d22-B6 fix): a pure invocation
+        // silently scaffolds ~/.pzstudio/config.json and bootstraps nothing
+        // else.
+        expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(true);
+        expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
+            false,
+        );
     });
 
     it.skipIf(!hasLegacyTemplates())(
