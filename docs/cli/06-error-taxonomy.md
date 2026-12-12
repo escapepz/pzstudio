@@ -152,4 +152,4 @@ Warnings print to stderr (`[WARN]`, yellow on TTY) and never change the exit cod
 Only `watch` handles SIGINT (there is no global handler in `runCLI` since CLI-6); short
 commands die by the default Node signal behavior, and the shell still reports 130 by
 convention. On Windows the SIGINT path cannot be exercised reliably locally — it is pinned
-by POSIX-only real-env tests and verified on ubuntu/macos CI.
+by POSIX-only real-env tests and verified on the ubuntu CI gate.

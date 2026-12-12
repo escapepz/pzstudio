@@ -132,10 +132,10 @@ pnpm test:real-env    # spawns the built CLI binary
 pnpm test:coverage
 ```
 
-CI runs the full matrix — lint, build, unit/e2e, real-env CLI and desktop
-extension tests — on Windows, Ubuntu and macOS (Vitest runs test files
-sequentially on Windows). Browser-safety gates fail the build if
-`@pzstudio/core` or `@pzstudio/platform` import Node builtins.
+CI runs lint, build, unit/e2e and desktop extension tests on Windows, Ubuntu
+and macOS (Vitest runs test files sequentially on Windows); the real-env CLI
+suite runs on Ubuntu only, in the gate job. Browser-safety gates fail the
+build if `@pzstudio/core` or `@pzstudio/platform` import Node builtins.
 
 Releases follow the `0.<gameBuild>.<patch>` scheme with game compatibility
 declared separately in `pzBuildCompatibility` (e.g. `"42.x"`). See
