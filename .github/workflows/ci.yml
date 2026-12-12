@@ -132,8 +132,7 @@ jobs:
               if: runner.os != 'Windows'
               run: pnpm test
 
-            - name: Real-environment e2e
-              run: pnpm test:real-env
+            # Real-environment e2e is covered by the linux gate above (same suite).
 
             - name: Desktop integration tests
               # Windows and macOS run VS Code without an X server; xvfb is
