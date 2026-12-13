@@ -429,9 +429,9 @@ export function atomicWriteJson(
     try {
         writeFileSync(tempPath, content, 'utf8');
         try {
-            // Atomic on the same volume; renameSync overwrites on POSIX
-            // but not on Windows, so remove the target first.
-            rmSync(filePath, { force: true });
+            // fs.renameSync replaces an existing file on Windows
+            // (MOVEFILE_REPLACE_EXISTING) and refuses an existing directory,
+            // so no delete is needed.
             renameSync(tempPath, filePath);
         } catch (_e) {
             rmSync(tempPath, { force: true });

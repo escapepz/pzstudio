@@ -260,6 +260,49 @@ describe('Helper Library', () => {
             const writtenContent = JSON.parse(writeCall![1] as string);
             expect(writtenContent.useSymlinks).toBeUndefined();
         });
+
+        it('never removes the target before the rename', () => {
+            const filePath = 'project.json';
+            const updated = { title: 'New' };
+
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue('{}');
+
+            const rmBefore = vi.mocked(fs.rmSync).mock.calls.length;
+            atomicWriteJson(filePath, updated);
+            const removed = vi
+                .mocked(fs.rmSync)
+                .mock.calls.slice(rmBefore)
+                .map(([p]) => String(p));
+
+            expect(removed.some((p) => p.endsWith('project.json'))).toBe(false);
+        });
+
+        it('the target still exists when renameSync runs', () => {
+            const filePath = 'project.json';
+            const updated = { title: 'New' };
+
+            // fs is mocked, so the file is what the mocks say: the target
+            // is there until rmSync removes it.
+            const removed = new Set<string>();
+            vi.mocked(fs.rmSync).mockImplementation((p) => {
+                removed.add(String(p));
+            });
+            vi.mocked(fs.existsSync).mockImplementation(
+                (p) => !removed.has(String(p)),
+            );
+
+            // The writer swallows every error from renameSync, so the state
+            // at the rename is recorded here and asserted after the call.
+            let targetAtRename: boolean | undefined;
+            vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+                targetAtRename = fs.existsSync(filePath);
+            });
+
+            atomicWriteJson(filePath, updated);
+
+            expect(targetAtRename).toBe(true);
+        });
     });
 
     describe('updateProjectConfig', () => {

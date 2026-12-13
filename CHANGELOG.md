@@ -104,6 +104,7 @@ tool-only releases. Game compatibility is declared separately in
 - **Console-log findings attribute a `KahluaException`-only
   continuation** — a stack segment with no Lua frames — to its owning
   mod via the basename tier.
+- **`project.json` is never deleted before it is replaced** — the atomic writer renames the new file over the old one, so a crash between the two steps can no longer leave a project without its manifest.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 

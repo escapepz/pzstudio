@@ -91,6 +91,7 @@ describe('real env: project lifecycle commands', () => {
             expect(
                 workspace.readJson('project.json').mods.disk_mod.author,
             ).toBe('RealEnvAuthor');
+            expect(workspace.exists('project.json.tmp')).toBe(false);
 
             const showResult = await workspace.run(['modconfig', 'disk_mod']);
             expect(showResult.exitCode).toBe(0);
