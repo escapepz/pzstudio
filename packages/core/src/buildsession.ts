@@ -369,6 +369,15 @@ export class BuildSession {
      * as `pzstudio build` always has.
      */
     private readonly ownedOutputPaths: Set<string> = new Set();
+    /**
+     * Variant roots whose last full rebuild failed. What is left there —
+     * nothing, or half an item — must not be written into: every batch with
+     * something to write rebuilds them first, and buildVariants claims them
+     * again when a rebuild succeeds. The session keeps its claim on purpose:
+     * it is what lets that rebuild replace the half item inside a mod's
+     * source folder. Cleared when a full rebuild completes without error.
+     */
+    private readonly rootsNeedingRebuild: Set<string> = new Set();
 
     constructor(host: BuildSessionHost) {
         this.host = host;
@@ -524,6 +533,7 @@ export class BuildSession {
         if (errors.length > 0) {
             throw new Error(errors.join('\n'));
         }
+        this.rootsNeedingRebuild.clear();
     }
 
     private async applyCoalesced(
@@ -579,6 +589,20 @@ export class BuildSession {
                 case 'mod-file':
                     modFiles.push(classification);
                     break;
+            }
+        }
+
+        const reachesSession = (variants: Iterable<BuildVariant>): boolean =>
+            [...variants].some((variant) => this.variants.includes(variant));
+        const hasWrites =
+            workshopTextNeeded ||
+            previews.length > 0 ||
+            modFiles.some((file) => reachesSession(file.variants)) ||
+            [...scopedByMod.values()].some(reachesSession);
+        if (hasWrites) {
+            const healed = await this.healVanishedVariantRoots(result);
+            if (healed && result.errors.length > 0) {
+                return result;
             }
         }
 
@@ -667,6 +691,62 @@ export class BuildSession {
         }
 
         return result;
+    }
+
+    /**
+     * A variant root this session produced can disappear while the session
+     * is running (`pzstudio clean` in another terminal, a manual delete);
+     * writing into it incrementally would re-create a partial item, so the
+     * batch is preceded by a full rebuild — through doFullRebuild, which
+     * keeps the E1 and alias guards. A root whose last rebuild failed is
+     * rebuilt again whether or not it exists. Only a not-found answer heals:
+     * a root the probe cannot read is left to the batch's own guards, and an
+     * unclaimed root is not this session's to rebuild. Returns true when a
+     * rebuild ran; its outcome is in `result` (`fullRebuild`, `errors`).
+     */
+    private async healVanishedVariantRoots(
+        result: SessionApplyResult,
+    ): Promise<boolean> {
+        const planInput = this.planInput!;
+        const heal = async (root: string, why: string): Promise<true> => {
+            this.log(
+                'info',
+                `- The output folder '${root}' ${why} — running a full rebuild before applying the change.`,
+            );
+            await this.doFullRebuild(result);
+            if (!result.fullRebuild) {
+                for (const variant of this.variants) {
+                    const key = ownershipKey(
+                        resolveBuildOutputPath(this.planInput!.config, variant),
+                    );
+                    this.rootsNeedingRebuild.add(key);
+                }
+            }
+            return true;
+        };
+        const roots = this.variants.map((variant) =>
+            resolveBuildOutputPath(planInput.config, variant),
+        );
+        const untrusted = roots.find((root) =>
+            this.rootsNeedingRebuild.has(ownershipKey(root)),
+        );
+        if (untrusted !== undefined) {
+            return heal(untrusted, 'was not rebuilt completely last time');
+        }
+        for (const root of roots) {
+            if (!this.ownedOutputPaths.has(ownershipKey(root))) {
+                continue;
+            }
+            try {
+                await this.host.fs.stat(root);
+            } catch (e) {
+                if (isMissingSource(e)) {
+                    return heal(root, 'is gone');
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     private async doFullRebuild(result: SessionApplyResult): Promise<void> {
