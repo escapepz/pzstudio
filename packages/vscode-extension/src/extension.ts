@@ -17,7 +17,9 @@ import { DevSyncController } from './util/devsync';
 import {
     DevSyncManager,
     DevSyncStateService,
+    devSyncStoppedLine,
     type DevSyncState,
+    type DevSyncStopper,
 } from './util/devSyncState';
 import { createProjectDiagnostics } from './util/doctor';
 import { registerAllCommands } from './commands';
@@ -51,6 +53,21 @@ export function devSyncErrorActions(
                 },
             },
         ];
+    };
+}
+
+export function createDevSyncStopper(
+    manager: DevSyncManager,
+    reportStopped: (message: string) => void,
+): DevSyncStopper {
+    return {
+        async haltProject(projectFsPath) {
+            const stopped = await manager.haltProject(projectFsPath);
+            if (stopped) {
+                reportStopped(devSyncStoppedLine(projectFsPath));
+            }
+            return stopped;
+        },
     };
 }
 
@@ -185,7 +202,14 @@ export async function activate(context: vscode.ExtensionContext) {
         outputChannel,
         devSyncManager,
         projectExplorer,
-        ...registerAllCommands(context, executePZCommand, studio),
+        ...registerAllCommands(
+            context,
+            executePZCommand,
+            studio,
+            createDevSyncStopper(devSyncManager, (message) =>
+                pzLogger.info(message),
+            ),
+        ),
         registerWatchCommand(devSyncManager),
         devSyncStatusBar,
         devSyncBadge,
@@ -200,8 +224,10 @@ export async function activate(context: vscode.ExtensionContext) {
         ...registerExplorerCommands(projectExplorer),
         vscode.tasks.registerTaskProvider(
             PZ_TASK_TYPE,
-            new BuildTaskProvider(studio, () =>
-                notifyFirstBuildSuccess(context, 'build'),
+            new BuildTaskProvider(
+                studio,
+                () => notifyFirstBuildSuccess(context, 'build'),
+                devSyncManager,
             ),
         ),
         vscode.workspace.onDidChangeConfiguration(async (e) => {

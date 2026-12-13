@@ -119,6 +119,122 @@ describe('real env: watch command', () => {
             expect(exit.code === null || exit.code === 130).toBe(true);
         }
     }, 90000);
+
+    it('a clean from another terminal is healed by the next save', async () => {
+        workspace.write(
+            'project.json',
+            JSON.stringify({
+                workshop: {
+                    title: PROJECT_TITLE,
+                    visibility: 'public',
+                    tags: ['Build 42'],
+                },
+                mods: {
+                    [MOD_ID]: {
+                        name: 'Watch Mod',
+                        description: 'Watched by the real binary.',
+                    },
+                },
+                excludes: [],
+                schemaVersion: 2,
+            }),
+        );
+        workspace.write(
+            path.join(MOD_ID, '42', 'media', 'lua', 'shared', 'main.lua'),
+            '-- real env watch\n',
+        );
+        workspace.write(
+            path.join('workshop', 'description.txt'),
+            'Real env watch description',
+        );
+        seedWorkshopTemplateCache(workspace.home);
+
+        const itemDir = workspace.path(path.join('dist', PROJECT_TITLE));
+        const sourceLua = workspace.path(
+            path.join(MOD_ID, '42', 'media', 'lua', 'shared', 'main.lua'),
+        );
+
+        const spawned = spawnPz(['watch'], {
+            cwd: workspace.dir,
+            home: workspace.home,
+        });
+        try {
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('Watching for changes'),
+                30000,
+                'the watcher-ready line on stderr',
+            );
+            expect(fs.existsSync(path.join(itemDir, 'workshop.txt'))).toBe(
+                true,
+            );
+
+            // The watcher subscribes AFTER the ready line, so the first edit
+            // can be lost on a fast runner. Touch until one batch syncs.
+            let synced = false;
+            for (let touch = 0; touch < 30 && !synced; touch++) {
+                fs.writeFileSync(
+                    sourceLua,
+                    `-- real env watch ${touch}\n`,
+                    'utf8',
+                );
+                try {
+                    await spawned.waitFor(
+                        ({ stderr }) => stderr.includes('file(s) synced'),
+                        1500,
+                        'the first incremental sync on stderr',
+                    );
+                    synced = true;
+                } catch {
+                    // Subscription not attached yet — touch again.
+                }
+            }
+            expect(synced).toBe(true);
+
+            fs.rmSync(itemDir, { recursive: true, force: true });
+            expect(fs.existsSync(itemDir)).toBe(false);
+
+            fs.writeFileSync(
+                sourceLua,
+                '-- real env watch after the clean\n',
+                'utf8',
+            );
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('full rebuild'),
+                30000,
+                'the full-rebuild summary after the clean on stderr',
+            );
+            await waitForCondition(
+                () => fs.existsSync(path.join(itemDir, 'workshop.txt')),
+                30000,
+                'the rebuilt workshop output',
+            );
+
+            const stderr = spawned.getStderr();
+            expect(stderr).toContain(
+                ' is gone — running a full rebuild before applying the change.',
+            );
+            expect(
+                fs.readFileSync(
+                    path.join(
+                        itemDir,
+                        'Contents',
+                        'mods',
+                        MOD_ID,
+                        '42',
+                        'media',
+                        'lua',
+                        'shared',
+                        'main.lua',
+                    ),
+                    'utf8',
+                ),
+            ).toContain('real env watch after the clean');
+        } finally {
+            const exit = await spawned.stop();
+            // Killed on purpose; the point is that it was alive and working.
+            expect(exit.code === null || exit.code === 130).toBe(true);
+        }
+    }, 90000);
 });
 
 /**

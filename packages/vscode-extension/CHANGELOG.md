@@ -28,6 +28,7 @@ All notable changes to the **PZ Studio** VSCode extension will be documented in 
 - **modinfoGenerate no longer fails with "No pzstudio project found"** — the target's project directory is injected context-aware through `generateForMod`/`generateForAll`.
 - **Development Sync delivers again**: the watcher runs a self-owned Node `fs.watch` recursive leg alongside `vscode.FileSystemWatcher`, which silently ignores trees that appear after its setup; watcher failures surface instead of stalling at zero delivery.
 - **Delete honors `pzstudio.confirmBeforeRun`** through the shared confirm helper (scope build/clean/delete), persisting the bypass like build and clean.
+- **Build, Clean and build tasks stop Development Sync first** — the sync of the same project is stopped before the command runs (the status bar shows `DevSync off`; click it to resume), so a clean can no longer leave a partial item that sync keeps reporting as successful.
 
 ## [0.42210.3] - 2026-11-09
 

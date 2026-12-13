@@ -25,6 +25,7 @@ import {
     BuildTaskProvider,
     PZ_TASK_TYPE,
 } from '../../packages/vscode-extension/src/providers/buildTaskProvider';
+import type { DevSyncStopper } from '../../packages/vscode-extension/src/util/devSyncState';
 
 const asMock = <T>(fn: unknown) => fn as unknown as import('vitest').Mock<T>;
 
@@ -124,8 +125,13 @@ describe('BuildTaskProvider', () => {
         target: string,
         studio: StudioStub,
         onBuildSuccess?: () => void,
+        stopper?: DevSyncStopper,
     ) {
-        const provider = new BuildTaskProvider(studio as never, onBuildSuccess);
+        const provider = new BuildTaskProvider(
+            studio as never,
+            onBuildSuccess,
+            stopper,
+        );
         provider.provideTasks();
         const task = new TaskCtor(
             { type: PZ_TASK_TYPE, target },
@@ -162,11 +168,13 @@ describe('BuildTaskProvider', () => {
         target: string,
         studio: StudioStub,
         onBuildSuccess?: () => void,
+        stopper?: DevSyncStopper,
     ) {
         const { writes, done } = await startTask(
             target,
             studio,
             onBuildSuccess,
+            stopper,
         );
         await done;
         return writes;
@@ -439,5 +447,53 @@ describe('BuildTaskProvider', () => {
             releaseA();
             await Promise.allSettled([opA]);
         }
+    });
+
+    const SYNC_STOPPED =
+        "Development sync: stopped the run for 'proj' — Build and Clean run with the sync off. Click the status bar to restart it.";
+
+    it.each(['clean', 'production'])(
+        'task %s halts the development sync before studio.run',
+        async (target) => {
+            const command = target === 'clean' ? 'clean' : 'build';
+            const order: string[] = [];
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => {
+                    order.push('halt');
+                    return true;
+                }),
+            };
+            const studio = studioStub(async () => {
+                order.push('run');
+            });
+
+            const writes = await runTask(target, studio, undefined, stopper);
+
+            expect(order).toEqual(['halt', 'run']);
+            expect(asMock(stopper.haltProject)).toHaveBeenCalledWith(
+                path.sep + path.join('proj'),
+            );
+            expect(writes).toEqual([
+                `pzstudio ${command} started...\r\n`,
+                `${SYNC_STOPPED}\r\n`,
+                `pzstudio ${command} completed.\r\n`,
+            ]);
+        },
+    );
+
+    it('prints no sync line when no development sync was running', async () => {
+        const stopper: DevSyncStopper = {
+            haltProject: vi.fn(async () => false),
+        };
+        const studio = studioStub();
+
+        const writes = await runTask('clean', studio, undefined, stopper);
+
+        expect(asMock(stopper.haltProject)).toHaveBeenCalledTimes(1);
+        expect(studio.run).toHaveBeenCalledTimes(1);
+        expect(writes).toEqual([
+            'pzstudio clean started...\r\n',
+            'pzstudio clean completed.\r\n',
+        ]);
     });
 });

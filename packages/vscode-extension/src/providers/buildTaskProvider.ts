@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { PzStudio } from '@pzstudio/cli/api';
 import { resolveFlags } from '../util/flags';
 import { resolveProjectDir } from '../util/project';
+import { devSyncStoppedLine, type DevSyncStopper } from '../util/devSyncState';
 
 export const PZ_TASK_TYPE = 'pzstudio';
 
@@ -21,6 +22,7 @@ class PZTaskTerminal implements vscode.Pseudoterminal {
         private readonly target: PZTaskTarget,
         private readonly studio: PzStudio,
         private readonly onBuildSuccess?: () => void,
+        private readonly stopper?: DevSyncStopper,
     ) {}
 
     open(): void {
@@ -47,6 +49,10 @@ class PZTaskTerminal implements vscode.Pseudoterminal {
                 this.target === 'clean' ? undefined : this.target,
                 dir.fsPath,
             );
+
+            if (this.stopper && (await this.stopper.haltProject(dir.fsPath))) {
+                this.writeLine(devSyncStoppedLine(dir.fsPath));
+            }
 
             await this.studio.run(command, [], {
                 flags,
@@ -76,14 +82,25 @@ export class BuildTaskProvider implements vscode.TaskProvider {
     constructor(
         private readonly studio: PzStudio,
         private readonly onBuildSuccess?: () => void,
+        private readonly stopper?: DevSyncStopper,
     ) {}
 
     provideTasks(): vscode.Task[] {
         return [
-            createTask('production', this.studio, this.onBuildSuccess),
-            createTask('development', this.studio, this.onBuildSuccess),
-            createTask('both', this.studio, this.onBuildSuccess),
-            createTask('clean', this.studio, this.onBuildSuccess),
+            createTask(
+                'production',
+                this.studio,
+                this.onBuildSuccess,
+                this.stopper,
+            ),
+            createTask(
+                'development',
+                this.studio,
+                this.onBuildSuccess,
+                this.stopper,
+            ),
+            createTask('both', this.studio, this.onBuildSuccess, this.stopper),
+            createTask('clean', this.studio, this.onBuildSuccess, this.stopper),
         ];
     }
 
@@ -96,7 +113,12 @@ export class BuildTaskProvider implements vscode.TaskProvider {
             target === 'both' ||
             target === 'clean'
         ) {
-            return createTask(target, this.studio, this.onBuildSuccess);
+            return createTask(
+                target,
+                this.studio,
+                this.onBuildSuccess,
+                this.stopper,
+            );
         }
         return undefined;
     }
@@ -106,6 +128,7 @@ function createTask(
     target: PZTaskTarget,
     studio: PzStudio,
     onBuildSuccess?: () => void,
+    stopper?: DevSyncStopper,
 ): vscode.Task {
     const definition: PZTaskDefinition = { type: PZ_TASK_TYPE, target };
     const name =
@@ -116,7 +139,8 @@ function createTask(
         name,
         PZ_TASK_TYPE,
         new vscode.CustomExecution(
-            async () => new PZTaskTerminal(target, studio, onBuildSuccess),
+            async () =>
+                new PZTaskTerminal(target, studio, onBuildSuccess, stopper),
         ),
     );
 }

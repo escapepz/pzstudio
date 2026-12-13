@@ -13,6 +13,7 @@ vi.mock('@pzstudio/cli/api', () => ({
         run: vi.fn(async () => {}),
         runProjectDoctor: vi.fn(async () => ({ diagnostics: [] })),
         resolveModInfoTargets: vi.fn(() => []),
+        resolveOutDir: vi.fn(() => '/out'),
         createDevSync: vi.fn(),
     })),
     summarizeApplyResult: vi.fn(() => ''),
@@ -23,6 +24,11 @@ import * as vscode from 'vscode';
 import { activate } from '../../packages/vscode-extension/src/extension';
 import { readPzStudioHostSettings } from '../../packages/vscode-extension/src/util/settings';
 import { createPzStudio } from '@pzstudio/cli/api';
+import type { BuildSession } from '@pzstudio/cli/api';
+import {
+    PZ_TASK_TYPE,
+    type BuildTaskProvider,
+} from '../../packages/vscode-extension/src/providers/buildTaskProvider';
 
 const asMock = <T>(fn: unknown) => fn as unknown as import('vitest').Mock<T>;
 
@@ -389,4 +395,196 @@ describe('UX-11 wiring (activation graph)', () => {
         expect(ids).toContain('pzstudio.doctor');
         expect(ids.filter((id) => id === 'pzstudio.doctor')).toHaveLength(1);
     });
+});
+
+describe('wires the DevSync manager into build, clean and the task provider', () => {
+    const PROJECT_DIR = path.sep + path.join('proj');
+    const SYNC_STOPPED =
+        "Development sync: stopped the run for 'proj' — Build and Clean run with the sync off. Click the status bar to restart it.";
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        asMock(vscode.workspace.fs.readFile).mockRejectedValue(
+            new Error('ENOENT'),
+        );
+        asMock(vscode.window.showInformationMessage).mockResolvedValue(
+            undefined,
+        );
+    });
+
+    function activatedStudio() {
+        return asMock(createPzStudio).mock.results[0].value as {
+            run: import('vitest').Mock;
+            createDevSync: import('vitest').Mock;
+        };
+    }
+
+    function registeredHandler(id: string) {
+        const entry = asMock(vscode.commands.registerCommand).mock.calls.find(
+            ([name]) => name === id,
+        )?.[1] as () => Promise<void>;
+        expect(entry).toBeDefined();
+        return entry;
+    }
+
+    function syncStopLines(): string[] {
+        const channel = asMock(vscode.window.createOutputChannel).mock
+            .results[0].value as { appendLine: import('vitest').Mock };
+        return channel.appendLine.mock.calls
+            .map((call) => String(call[0]))
+            .filter((line) => line.includes('Development sync: stopped'));
+    }
+
+    function expectOneStopLine(): void {
+        const lines = syncStopLines();
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(
+            /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[INFO\] /,
+        );
+        expect(lines[0].replace(/^\[[^\]]+\] \[INFO\] /, '')).toBe(
+            SYNC_STOPPED,
+        );
+    }
+
+    async function startSyncThroughWatchCommand() {
+        const session = {
+            start: vi.fn(async () => {}),
+            apply: vi.fn(),
+            stop: vi.fn(async () => {}),
+        } as unknown as BuildSession & {
+            stop: import('vitest').Mock;
+        };
+        asMock(activatedStudio().createDevSync).mockImplementation(
+            () => session,
+        );
+        await registeredHandler('pzstudio.watch')();
+        expect(asMock(activatedStudio().createDevSync)).toHaveBeenCalledWith(
+            PROJECT_DIR,
+        );
+        return session;
+    }
+
+    it('build: the session stops before studio.run, with one line', async () => {
+        withSingleProject();
+        await activate(activationContext() as never);
+        const studio = activatedStudio();
+        const session = await startSyncThroughWatchCommand();
+        const order: string[] = [];
+        asMock(session.stop).mockImplementation(async () => {
+            order.push('stop');
+        });
+        asMock(studio.run).mockImplementation(async () => {
+            order.push('run');
+        });
+        asMock(vscode.window.showWarningMessage).mockResolvedValue('Build');
+
+        await registeredHandler('pzstudio.build')();
+
+        expect(order).toEqual(['stop', 'run']);
+        expect(asMock(studio.run)).toHaveBeenCalledWith('build', [], {
+            flags: [],
+            projectDir: PROJECT_DIR,
+        });
+        expectOneStopLine();
+    });
+
+    it('clean: the session stops before studio.run, with one line', async () => {
+        withSingleProject();
+        await activate(activationContext() as never);
+        const studio = activatedStudio();
+        const session = await startSyncThroughWatchCommand();
+        const order: string[] = [];
+        asMock(session.stop).mockImplementation(async () => {
+            order.push('stop');
+        });
+        asMock(studio.run).mockImplementation(async () => {
+            order.push('run');
+        });
+        asMock(vscode.window.showWarningMessage).mockResolvedValue('Clean');
+
+        await registeredHandler('pzstudio.clean')();
+
+        expect(order).toEqual(['stop', 'run']);
+        expect(asMock(studio.run)).toHaveBeenCalledWith('clean', [], {
+            flags: [],
+            projectDir: PROJECT_DIR,
+        });
+        expectOneStopLine();
+    });
+
+    it('the task provider: the session stops before studio.run, the terminal prints one line', async () => {
+        withSingleProject();
+        await activate(activationContext() as never);
+        const studio = activatedStudio();
+        const session = await startSyncThroughWatchCommand();
+        const order: string[] = [];
+        asMock(session.stop).mockImplementation(async () => {
+            order.push('stop');
+        });
+        asMock(studio.run).mockImplementation(async () => {
+            order.push('run');
+        });
+
+        const provider = asMock(vscode.tasks.registerTaskProvider).mock
+            .calls[0][1] as BuildTaskProvider;
+        provider.provideTasks();
+        const task = provider.resolveTask({
+            definition: { type: PZ_TASK_TYPE, target: 'clean' },
+        } as never) as { execution: { callback: () => Thenable<unknown> } };
+        const terminal = (await task.execution.callback()) as unknown as {
+            open: () => void;
+            writeEmitter: { fire: import('vitest').Mock };
+        };
+        const writes: string[] = [];
+        asMock(terminal.writeEmitter.fire).mockImplementation(
+            (line: string) => {
+                writes.push(line);
+            },
+        );
+        terminal.open();
+        await vi.waitFor(() => {
+            expect(
+                writes.some((write) =>
+                    /completed\.|failed:|skipped:/.test(write),
+                ),
+            ).toBe(true);
+        });
+
+        expect(order).toEqual(['stop', 'run']);
+        expect(asMock(studio.run)).toHaveBeenCalledWith('clean', [], {
+            flags: [],
+            projectDir: PROJECT_DIR,
+        });
+        expect(writes).toEqual([
+            'pzstudio clean started...\r\n',
+            `${SYNC_STOPPED}\r\n`,
+            'pzstudio clean completed.\r\n',
+        ]);
+        expect(syncStopLines()).toEqual([]);
+    });
+
+    it.each([
+        ['pzstudio.build', 'Build'],
+        ['pzstudio.clean', 'Clean'],
+    ] as const)(
+        '%s prints nothing when no sync was running',
+        async (id, verb) => {
+            withSingleProject();
+            await activate(activationContext() as never);
+            const studio = activatedStudio();
+            asMock(vscode.window.showWarningMessage).mockResolvedValue(verb);
+
+            await registeredHandler(id)();
+
+            expect(asMock(studio.run)).toHaveBeenCalledWith(
+                verb.toLowerCase(),
+                [],
+                {
+                    flags: [],
+                    projectDir: PROJECT_DIR,
+                },
+            );
+            expect(syncStopLines()).toEqual([]);
+        },
+    );
 });

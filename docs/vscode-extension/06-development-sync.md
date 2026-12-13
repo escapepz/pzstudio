@@ -182,6 +182,34 @@ The two hosts are intentionally **not** identical beyond the engine: the
 exported `isWatchPathIgnored` (`api.ts:47-51`) exists so hosts can
 pre-filter, but the extension currently does not use it (UX-09).
 
+## Build, Clean and tasks stop the sync (stop-before)
+
+**Build, Clean and the build tasks stop the sync of the same project first.**
+`pzstudio.build` and `pzstudio.clean` call `DevSyncManager.haltProject(fsPath)` after the
+consent decision, and every `pzstudio` task right before `studio.run`. The call stops a
+`starting` or `syncing` run of that project and resolves once the manager is `idle` (a start
+in flight is awaited, an apply in flight is drained), so a clean can no longer remove
+`dist/<Item>` under a session that then writes a partial item back into it. Another
+folder's sync is not touched (paths compare resolved, case-insensitively on Windows), and a
+cancelled dialog leaves the sync running. The run is not resumed: the status bar shows
+`DevSync off`, the explorer badge disappears, and the surface the user is looking at gets
+one line (`[INFO]` in the output channel for a command, the task terminal for a task) —
+none when nothing was stopped.
+
+**A vanished output folder is rebuilt on the next save.** When `dist/<Item>` disappears
+while the sync runs (`pzstudio clean` in another terminal, a manual delete), the next save
+runs a full rebuild before applying the change instead of writing into the folder the
+session still believes it owns: the channel prints `- The output folder '…' is gone —
+running a full rebuild before applying the change.` and the summary ends in
+`full rebuild`. `pzstudio watch` in one terminal and `pzstudio clean` in another remain
+uncoordinated; this is what heals that case.
+
+**Preview and description deltas follow the source.** Deleting `workshop/preview.png`
+removes `preview.png` from the synced output, or puts the workshop template's preview back
+when the template ships one. A `workshop/description.txt` that cannot be read keeps the
+previous description in both outputs and reports the read error; a deleted file still clears
+it, as a full build does.
+
 ## Known gaps / sharp edges (details in audit file)
 
 - **Single global session** — starting sync for project B while A is active
