@@ -56,6 +56,18 @@ describe('new command e2e', () => {
         );
     });
 
+    it('refuses a title whose mod id is a Windows device name with a usage error', async () => {
+        const result = await workspace.run('new', ['Com1']);
+
+        workspace.assertFailure(result, 2);
+        workspace.assertStderr(
+            result,
+            "Invalid mod id 'com1' for command [new]",
+        );
+        workspace.assertStderr(result, "It was derived from 'Com1'.");
+        expect(fs.readdirSync(workspace.dir)).toEqual([]);
+    });
+
     it('should fail if already in a project directory', async () => {
         workspace.write(
             'project.json',

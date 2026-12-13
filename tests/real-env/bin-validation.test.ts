@@ -1,7 +1,11 @@
 import path from 'path';
 import fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { RealEnvWorkspace, type RealEnvResult } from '../helpers/real-env';
+import {
+    RealEnvWorkspace,
+    hasLegacyTemplates,
+    type RealEnvResult,
+} from '../helpers/real-env';
 
 /**
  * Real-environment contract for project.json validation failures, exercised
@@ -68,9 +72,9 @@ describe('real env: validation contract', () => {
 
 /**
  * Real-environment contract for a mod id that is not a safe folder name,
- * exercised through the spawned binary. The project sits in a sub-folder of
- * the throwaway workspace, so `..` addresses a sandbox folder and never the
- * shared temp directory, should a refusal ever fail.
+ * exercised through the spawned binary. The two `..` cases nest the project
+ * in a sub-folder of the throwaway workspace, so `..` addresses a sandbox
+ * folder and never the shared temp directory, should a refusal ever fail.
  */
 describe('real env: unsafe mod ids', () => {
     let workspace: RealEnvWorkspace;
@@ -146,4 +150,35 @@ describe('real env: unsafe mod ids', () => {
         expect(fs.readFileSync(configPath).equals(configBefore)).toBe(true);
         expect(workspace.read(modInfo)).toBe('id=mod1\nname=Mod 1');
     });
+
+    it.skipIf(!hasLegacyTemplates())(
+        'pzstudio add Nul and pzstudio new Nul refuse with exit 2 and create nothing',
+        async () => {
+            // new refuses to run inside a project, so it goes first.
+            const created = await workspace.run(['new', '--offline', 'Nul']);
+            expect(created.exitCode).toBe(2);
+            expect(created.stdout.trim()).toBe('');
+            expect(created.stderr).toContain(
+                "Invalid mod id 'nul' for command [new]",
+            );
+            expect(fs.readdirSync(workspace.dir)).toEqual([]);
+
+            workspace.write(
+                'project.json',
+                JSON.stringify({
+                    workshop: { title: 'T', visibility: 'public', tags: [] },
+                    mods: {},
+                    excludes: [],
+                    schemaVersion: 2,
+                }),
+            );
+            const added = await workspace.run(['add', '--offline', 'Nul']);
+            expect(added.exitCode).toBe(2);
+            expect(added.stdout.trim()).toBe('');
+            expect(added.stderr).toContain(
+                "Invalid mod id 'nul' for command [add]",
+            );
+            expect(fs.readdirSync(workspace.dir)).toEqual(['project.json']);
+        },
+    );
 });
