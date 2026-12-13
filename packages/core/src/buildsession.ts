@@ -330,9 +330,18 @@ function isLockError(e: unknown): boolean {
     );
 }
 
+/**
+ * Whether a source read failed because the file is not there — Node's
+ * ENOENT or the editor host's FileNotFound — as opposed to any other
+ * failure (locked, unreadable, ...), which callers report instead.
+ */
 function isMissingSource(e: unknown): boolean {
     const err = e as { code?: string; message?: string } | undefined;
-    return err?.code === 'ENOENT' || (err?.message ?? '').includes('ENOENT');
+    return (
+        err?.code === 'ENOENT' ||
+        err?.code === 'FileNotFound' ||
+        (err?.message ?? '').includes('ENOENT')
+    );
 }
 
 function describeError(e: unknown): string {
@@ -794,13 +803,27 @@ export class BuildSession {
         result: SessionApplyResult,
     ): Promise<void> {
         const planInput = this.planInput!;
+        const descriptionPath = joinPosix(
+            planInput.projectDir,
+            'workshop',
+            'description.txt',
+        );
         let descriptionLines: string[] = [];
         try {
-            const raw = await this.host.fs.read(
-                joinPosix(planInput.projectDir, 'workshop', 'description.txt'),
-            );
+            const raw = await this.host.fs.read(descriptionPath);
             descriptionLines = decodeUtf8(raw).split(/\r?\n/);
-        } catch {}
+        } catch (e) {
+            // A missing file clears the description, as a full build does;
+            // any other read failure leaves both outputs untouched.
+            if (!isMissingSource(e)) {
+                result.errors.push(
+                    `workshop.txt not rewritten: reading '${descriptionPath}' failed (${describeError(
+                        e,
+                    )}) — the outputs keep their previous description.`,
+                );
+                return;
+            }
+        }
         for (const variant of this.variants) {
             try {
                 const outPath = resolveBuildOutputPath(

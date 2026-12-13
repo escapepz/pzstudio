@@ -516,6 +516,111 @@ describe('BuildSession (fs-driven sync engine)', () => {
         await session.stop();
     });
 
+    it('keeps the previous description when description.txt cannot be read for a reason other than not-found', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (
+                failReads &&
+                uri === `${PROJECT_DIR}/workshop/description.txt`
+            ) {
+                throw Object.assign(new Error('EBUSY: resource busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        failReads = true;
+        const result = await session.apply([
+            { type: 'change', path: '/proj/workshop/description.txt' },
+        ]);
+        failReads = false;
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toContain('description.txt');
+        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+        await session.stop();
+    });
+
+    it('drops the description when description.txt is deleted, like a full build', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        await fs.delete(`${PROJECT_DIR}/workshop/description.txt`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/description.txt' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).not.toContain(
+            'description=',
+        );
+        await session.stop();
+    });
+
+    it('treats a FileNotFound code as not-found', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (
+                failReads &&
+                uri === `${PROJECT_DIR}/workshop/description.txt`
+            ) {
+                throw Object.assign(
+                    new Error(
+                        `FileNotFound: '${PROJECT_DIR}/workshop/description.txt'`,
+                    ),
+                    { code: 'FileNotFound' },
+                );
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        failReads = true;
+        const result = await session.apply([
+            { type: 'change', path: '/proj/workshop/description.txt' },
+        ]);
+        failReads = false;
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).not.toContain(
+            'description=',
+        );
+        await session.stop();
+    });
+
     it('rebuilds fully and re-baselines when project.json changes', async () => {
         const { host, setConfig } = createHost(fs, config);
         const session = new BuildSession(host);
