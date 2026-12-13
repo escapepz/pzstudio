@@ -137,6 +137,24 @@ describe('runDoctor', () => {
         expect(report.diagnostics[0].message).toContain('visibility');
     });
 
+    it('doctor reports a path-unsafe mod id as project.validation', async () => {
+        const fs = new MemoryFileSystem();
+        await seed(fs, {
+            [`${ROOT}/project.json`]: projectJson({
+                mods: { 'a/b': { name: 'A', description: 'd' } },
+            }),
+        });
+        const report = await doctor(fs, {
+            outDir: undefined,
+            templateDir: undefined,
+        });
+        expect(codes(report)).toEqual(['project.validation']);
+        expect(report.diagnostics[0].message).toContain(
+            'Mod id "a/b" is not a valid folder name',
+        );
+        expect(report.project).toBeUndefined();
+    });
+
     it('maps an unsupported future schemaVersion to project.version', async () => {
         const fs = new MemoryFileSystem();
         await seed(fs, {

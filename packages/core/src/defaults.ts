@@ -61,3 +61,49 @@ export function formatTitleToId(title: string): string {
         .replace(/\s+/g, '_')
         .replace(/[^a-z0-9_]/g, ''); // Remove any other special characters
 }
+
+/**
+ * The characters a folder name must never hold: both path separators, the
+ * Windows drive colon and the characters Windows forbids in file names.
+ */
+const UNSAFE_FOLDER_NAME_CHARS = /[\\/:*?"<>|]/;
+
+/**
+ * The device names Windows reserves. A folder carrying such a name, in any
+ * letter case and with or without an extension, addresses the device instead
+ * of the folder.
+ */
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/**
+ * Reports whether a string holds a C0 control character (U+0000–U+001F) or
+ * DEL (U+007F).
+ */
+function hasControlCharacter(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return true;
+    }
+    return false;
+}
+
+/**
+ * Decides whether a mod id is safe to use as a folder name: the id is the
+ * mod's folder name and a path segment inside the build output. An id is
+ * rejected when it is empty, consists only of dots, holds one of
+ * / \ : * ? " < > |, holds a control character (U+0000–U+001F, U+007F), or
+ * is a Windows reserved device name with or without an extension (con, prn,
+ * aux, nul, com1–com9, lpt1–lpt9). Everything else is accepted, dots, spaces
+ * and non-ASCII letters included.
+ *
+ * @param id The mod id (a key under "mods" in project.json)
+ * @returns {boolean} True when the id can be used as a folder name
+ */
+export function isValidModId(id: string): boolean {
+    if (id === '') return false;
+    if (/^\.+$/.test(id)) return false;
+    if (UNSAFE_FOLDER_NAME_CHARS.test(id)) return false;
+    if (hasControlCharacter(id)) return false;
+    if (WINDOWS_DEVICE_NAME.test(id)) return false;
+    return true;
+}

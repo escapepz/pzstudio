@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+    formatFieldPath,
     ValidationContext,
     validateProject,
     validateConfig,
@@ -287,6 +288,67 @@ describe('Validation', () => {
                     .getErrors()
                     .some((e) => e.location.includes('build.devOnly')),
             ).toBe(true);
+        });
+
+        it.each([
+            '',
+            '..',
+            '.',
+            '...',
+            'a/b',
+            'a\\b',
+            'a:b',
+            'a*b',
+            'a?b',
+            'a"b',
+            'a<b>',
+            'a|b',
+            'con',
+            'CON.txt',
+            'nul',
+            'com1',
+            'lpt9.png',
+            'a\u0000b',
+            '\u007f',
+        ])('rejects the unsafe mod id %j', (id) => {
+            validateProject(
+                {
+                    workshop: { title: 'T', visibility: 'public', tags: [] },
+                    mods: { [id]: { name: 'x', description: '' } },
+                },
+                context,
+            );
+            const errors = context.formatErrors();
+            expect(errors).toContain('is not a valid folder name');
+            expect(errors).toContain(
+                'Rename the folder and the "mods" key in project.json to match.',
+            );
+            expect(errors).toContain(
+                `[test.json:${formatFieldPath('mods', id)}]`,
+            );
+        });
+
+        it.each([
+            'my_mod',
+            'MyMod',
+            'my-mod',
+            'mod1',
+            'my.mod',
+            'my mod',
+            'console',
+            'com10',
+            'nulx',
+            '.hidden',
+            'trailing.',
+        ])('accepts the mod id %j', (id) => {
+            validateProject(
+                {
+                    workshop: { title: 'T', visibility: 'public', tags: [] },
+                    mods: { [id]: { name: 'x', description: '' } },
+                },
+                context,
+            );
+            expect(context.hasErrors()).toBe(false);
         });
     });
 

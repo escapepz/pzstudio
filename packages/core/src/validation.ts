@@ -1,3 +1,4 @@
+import { isValidModId } from './defaults';
 import { PROJECT_SCHEMA_VERSION } from './schema-version';
 
 /**
@@ -160,6 +161,14 @@ export function validateProject(config: any, context: ValidationContext): void {
         for (const modId in config.mods) {
             const mod = config.mods[modId];
             const path = formatFieldPath('mods', modId);
+            if (!isValidModId(modId)) {
+                context.addError(
+                    path,
+                    `Mod id "${modId}" is not a valid folder name`,
+                    'The id is the mod\'s folder name and a path inside the build output. Rename the folder and the "mods" key in project.json to match.',
+                );
+            }
+
             if (!guards.isObject(mod)) {
                 context.addError(
                     path,

@@ -189,6 +189,23 @@ describe('Helper Library', () => {
             expect(config!.workshop.visibility).toBe('unlisted');
             expect(config!.schemaVersion).toBe(PROJECT_SCHEMA_VERSION);
         });
+
+        it('readProjectConfig rejects a path-unsafe mod id', () => {
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue(
+                JSON.stringify({
+                    workshop: { title: 'Test', visibility: 'public', tags: [] },
+                    mods: { '..': { name: '..', description: '' } },
+                }),
+            );
+
+            expect(() => readProjectConfig()).toThrow(
+                /Validation failed for project\.json/,
+            );
+            expect(() => readProjectConfig()).toThrow(
+                /is not a valid folder name/,
+            );
+        });
     });
 
     describe('atomicWriteJson', () => {
