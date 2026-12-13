@@ -105,6 +105,7 @@ tool-only releases. Game compatibility is declared separately in
   continuation** — a stack segment with no Lua frames — to its owning
   mod via the basename tier.
 - **`project.json` is never deleted before it is replaced** — the atomic writer renames the new file over the old one, so a crash between the two steps can no longer leave a project without its manifest.
+- **A typo in `build.modInfo` is reported instead of overwriting** — `auto`, `skip` and `auto-if-missing` are the accepted values; anything else fails validation with a message naming the field, and the build planner treats an unknown value as `auto-if-missing`.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 

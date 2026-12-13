@@ -233,6 +233,9 @@ describe('Validation', () => {
                     .getErrors()
                     .some((e) => e.location.includes('build.modInfo')),
             ).toBe(true);
+            expect(context.formatErrors()).toContain(
+                'must be one of: auto, skip, auto-if-missing',
+            );
         });
 
         it('should report error when build.modInfo is an object', () => {
@@ -253,7 +256,69 @@ describe('Validation', () => {
                     .getErrors()
                     .some((e) => e.location.includes('build.modInfo')),
             ).toBe(true);
+            expect(context.formatErrors()).toContain(
+                'must be one of: auto, skip, auto-if-missing',
+            );
         });
+
+        it.each([
+            [
+                'skip ',
+                '(received "skip ") — it differs from its trimmed form only',
+            ],
+            [
+                'auto-if-missing ',
+                '(received "auto-if-missing ") — it differs from its trimmed form only',
+            ],
+            ['Auto', '(received "Auto")'],
+            ['sometimes', '(received "sometimes")'],
+            ['', '(received "")'],
+        ])('rejects build.modInfo %j', (value, received) => {
+            validateProject(
+                {
+                    workshop: { title: 'Test', visibility: 'public', tags: [] },
+                    mods: {
+                        mod1: {
+                            name: 'Mod 1',
+                            description: 'Desc',
+                            build: { modInfo: value },
+                        },
+                    },
+                },
+                context,
+            );
+            expect(context.getErrors()).toEqual([
+                {
+                    location: 'test.json:mods.mod1.build.modInfo',
+                    problem: `Field "modInfo" must be one of: auto, skip, auto-if-missing ${received}`,
+                    impact: 'Set how mod.info is handled during build, or remove the field to use the default (auto-if-missing).',
+                },
+            ]);
+        });
+
+        it.each(['auto', 'skip', 'auto-if-missing'])(
+            'accepts build.modInfo %j',
+            (value) => {
+                validateProject(
+                    {
+                        workshop: {
+                            title: 'Test',
+                            visibility: 'public',
+                            tags: [],
+                        },
+                        mods: {
+                            mod1: {
+                                name: 'Mod 1',
+                                description: 'Desc',
+                                build: { modInfo: value },
+                            },
+                        },
+                    },
+                    context,
+                );
+                expect(context.hasErrors()).toBe(false);
+            },
+        );
 
         it('should pass when build.devOnly is a boolean', () => {
             const config = {

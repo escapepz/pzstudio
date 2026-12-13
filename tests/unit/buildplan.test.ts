@@ -4,6 +4,7 @@ import {
     PlanBuildInput,
     collectIncludedModIds,
     planBuild,
+    planModOperations,
     resolveBuildOutputPath,
     sanitizeFolderName,
 } from '../../packages/core/src/buildplan';
@@ -184,6 +185,26 @@ describe('planBuild (pure)', () => {
         const operations = planBuild(input);
 
         expect(modInfoWrites(operations)).toHaveLength(1);
+    });
+
+    it('treats an unknown modInfo value as auto-if-missing and never overwrites', () => {
+        const config = baseInput().config;
+        config.mods.my_mod.build = { modInfo: 'skip ' as any };
+        const input = baseInput({ config });
+        input.modSourceStates.my_mod.modInfoExists = { '': true };
+
+        const operations = planModOperations(input, 'main', 'my_mod');
+        expect(modInfoWrites(operations)).toHaveLength(0);
+        expect(operations).toContainEqual({
+            type: 'log',
+            level: 'info',
+            message: `- Skipping 'my_mod' mod.info generation (already exists, build.modInfo: "auto-if-missing")...`,
+        });
+
+        const missing = baseInput({ config });
+        expect(
+            modInfoWrites(planModOperations(missing, 'main', 'my_mod')),
+        ).toHaveLength(1);
     });
 
     it('should target Build 42 branch folders instead of the mod root', () => {

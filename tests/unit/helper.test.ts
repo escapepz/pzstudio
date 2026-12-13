@@ -206,6 +206,26 @@ describe('Helper Library', () => {
                 /is not a valid folder name/,
             );
         });
+
+        it('readProjectConfig rejects a non-enum build.modInfo', () => {
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue(
+                JSON.stringify({
+                    workshop: { title: 'Test', visibility: 'public', tags: [] },
+                    mods: {
+                        mod1: {
+                            name: 'Mod 1',
+                            description: 'Desc',
+                            build: { modInfo: 'skip ' },
+                        },
+                    },
+                }),
+            );
+
+            expect(() => readProjectConfig()).toThrow(
+                /Validation failed for project\.json:[\s\S]*\[project\.json:mods\.mod1\.build\.modInfo\][\s\S]*must be one of: auto, skip, auto-if-missing/,
+            );
+        });
     });
 
     describe('atomicWriteJson', () => {

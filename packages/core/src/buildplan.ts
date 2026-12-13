@@ -215,7 +215,10 @@ export function planModOperations(
         modInfoExists: {},
     };
     const modInfoFlag = config.mods[modId].build?.modInfo;
-    const effectiveModInfoFlag = modInfoFlag ?? 'auto-if-missing';
+    const effectiveModInfoFlag =
+        modInfoFlag === 'auto' || modInfoFlag === 'skip'
+            ? modInfoFlag
+            : 'auto-if-missing';
 
     const branchTargets = state.branchFolders.filter(
         (name) => !excludes.includes(name),
