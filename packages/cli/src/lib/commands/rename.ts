@@ -8,9 +8,10 @@ import {
 } from 'fs';
 import { expect } from '../expect';
 import { CliError } from '../errors';
+import { CliUsageError } from '../parser';
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
-import { BINARY_FILE_EXTENSIONS } from '@pzstudio/core';
+import { BINARY_FILE_EXTENSIONS, isValidModId } from '@pzstudio/core';
 import {
     getFilesRecursively,
     projectDir,
@@ -82,6 +83,12 @@ export function renameCmd(oldModId: string, newModId: string) {
         throw new CliError(`Mod '${oldModId}' does not exist!`, {
             tryHint: `Run 'pzstudio list' to see the mods of this project.`,
         });
+    }
+
+    if (!isValidModId(newModId)) {
+        throw new CliUsageError(
+            `Invalid mod id '${newModId}' for command [rename]: it must be a safe folder name (no path separators, drive colon or reserved device names).`,
+        );
     }
 
     if (

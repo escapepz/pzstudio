@@ -50,4 +50,35 @@ describe('project validation (E2E)', () => {
 
         expect(workspace.exists(path.join('dist', 'P'))).toBe(false);
     });
+
+    it.each(['../escape', 'Nul'])(
+        'build exits 1 for the path-unsafe mod id %s and writes nothing to dist',
+        async (modId) => {
+            workspace.write(
+                'project.json',
+                JSON.stringify({
+                    workshop: { title: 'P', visibility: 'public', tags: [] },
+                    mods: {
+                        [modId]: {
+                            name: 'Mod',
+                            description: 'Desc',
+                        },
+                    },
+                    excludes: [],
+                }),
+            );
+
+            const result = await workspace.run('build');
+            workspace.assertFailure(result, 1);
+            workspace.assertStderr(
+                result,
+                'Validation failed for project.json',
+            );
+            workspace.assertStderr(
+                result,
+                `Mod id "${modId}" is not a valid folder name`,
+            );
+            expect(workspace.exists('dist')).toBe(false);
+        },
+    );
 });

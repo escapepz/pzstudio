@@ -1,3 +1,5 @@
+import path from 'path';
+import fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { RealEnvWorkspace, type RealEnvResult } from '../helpers/real-env';
 
@@ -61,5 +63,87 @@ describe('real env: validation contract', () => {
         writeProjectWithModInfoTypo();
 
         expectModInfoTypoReported(await workspace.run(['list', '--json']));
+    });
+});
+
+/**
+ * Real-environment contract for a mod id that is not a safe folder name,
+ * exercised through the spawned binary. The project sits in a sub-folder of
+ * the throwaway workspace, so `..` addresses a sandbox folder and never the
+ * shared temp directory, should a refusal ever fail.
+ */
+describe('real env: unsafe mod ids', () => {
+    let workspace: RealEnvWorkspace;
+
+    beforeEach(() => {
+        workspace = new RealEnvWorkspace();
+    });
+
+    afterEach(async () => {
+        await workspace.cleanup();
+    });
+
+    const sandboxedProject = path.join('sandbox', 'project');
+
+    function writeSandboxedProject(mods: Record<string, object>): {
+        configPath: string;
+        configBefore: Buffer;
+    } {
+        workspace.write(
+            path.join(sandboxedProject, 'project.json'),
+            JSON.stringify({
+                workshop: { title: 'T', visibility: 'public', tags: [] },
+                mods,
+                excludes: [],
+                schemaVersion: 2,
+            }),
+        );
+        const configPath = workspace.path(
+            path.join(sandboxedProject, 'project.json'),
+        );
+        return { configPath, configBefore: fs.readFileSync(configPath) };
+    }
+
+    it('pzstudio delete .. refuses and leaves the parent intact', async () => {
+        const { configPath, configBefore } = writeSandboxedProject({
+            '..': { name: 'Parent', description: 'Desc' },
+        });
+        workspace.write(path.join('sandbox', 'sentinel.txt'), 'sentinel');
+
+        const result = await workspace.run(['delete', '..', '--yes'], {
+            cwd: workspace.path(sandboxedProject),
+        });
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain('Validation failed for project.json');
+        expect(workspace.read(path.join('sandbox', 'sentinel.txt'))).toBe(
+            'sentinel',
+        );
+        expect(fs.readFileSync(configPath).equals(configBefore)).toBe(true);
+    });
+
+    it('pzstudio rename <mod> ..\\escape refuses with exit 2 and changes nothing', async () => {
+        const { configPath, configBefore } = writeSandboxedProject({
+            mod1: { name: 'Mod 1', description: 'Desc' },
+        });
+        const modInfo = path.join(sandboxedProject, 'mod1', '42', 'mod.info');
+        workspace.write(modInfo, 'id=mod1\nname=Mod 1');
+
+        const result = await workspace.run(
+            ['rename', 'mod1', '..\\escape', '--yes'],
+            { cwd: workspace.path(sandboxedProject) },
+        );
+
+        expect(result.exitCode).toBe(2);
+        expect(result.stdout.trim()).toBe('');
+        expect(result.stderr).toContain(
+            "Invalid mod id '..\\escape' for command [rename]",
+        );
+        expect(fs.readdirSync(workspace.dir)).toEqual(['sandbox']);
+        expect(fs.readdirSync(workspace.path(sandboxedProject)).sort()).toEqual(
+            ['mod1', 'project.json'],
+        );
+        expect(fs.readFileSync(configPath).equals(configBefore)).toBe(true);
+        expect(workspace.read(modInfo)).toBe('id=mod1\nname=Mod 1');
     });
 });

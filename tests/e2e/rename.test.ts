@@ -128,6 +128,51 @@ describe('rename command e2e', () => {
         workspace.assertStderr(result, 'already exists');
     });
 
+    it('refuses an unsafe new id with a usage error and leaves the project untouched', async () => {
+        const oldModId = 'old_mod';
+        // The project sits in a sub-folder, so '../escape' addresses a
+        // folder inside the throwaway workspace rather than the shared
+        // temp directory.
+        const project = 'project';
+        workspace.write(
+            path.join(project, 'project.json'),
+            JSON.stringify({
+                workshop: { title: 'P', visibility: 'public', tags: [] },
+                mods: {
+                    [oldModId]: {
+                        name: 'Old Mod',
+                        description: 'Old Description',
+                    },
+                },
+                excludes: [],
+            }),
+        );
+        workspace.write(
+            path.join(project, oldModId, 'mod.info'),
+            `id=${oldModId}\nname=Old Mod`,
+        );
+        const configBefore = workspace.read(path.join(project, 'project.json'));
+
+        const result = await workspace.run(
+            'rename',
+            [oldModId, '../escape', '--yes'],
+            path.join(workspace.dir, project),
+        );
+
+        workspace.assertFailure(result, 2);
+        workspace.assertStderr(
+            result,
+            "Invalid mod id '../escape' for command [rename]",
+        );
+        expect(workspace.exists(path.join(project, oldModId, 'mod.info'))).toBe(
+            true,
+        );
+        expect(workspace.read(path.join(project, 'project.json'))).toBe(
+            configBefore,
+        );
+        expect(fs.readdirSync(workspace.dir)).toEqual(['project']);
+    });
+
     it('should fail when oldModId argument is missing', async () => {
         workspace.write(
             'project.json',

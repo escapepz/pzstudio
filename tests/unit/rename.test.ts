@@ -120,6 +120,27 @@ describe('renameCmd', () => {
         expect(() => renameCmd('old_mod', 'new_mod')).toThrow(/already exists/);
     });
 
+    it.each(['../escape', 'Nul'])(
+        'refuses the path-unsafe new mod id %s before touching anything',
+        (newModId) => {
+            expect(() => renameCmd('old_mod', newModId)).toThrow(
+                `Invalid mod id '${newModId}' for command [rename]: it must be a safe folder name (no path separators, drive colon or reserved device names).`,
+            );
+            expect(scaffoldProject).not.toHaveBeenCalled();
+            expect(fs.rmSync).not.toHaveBeenCalled();
+            expect(fs.renameSync).not.toHaveBeenCalled();
+            expect(fs.writeFileSync).not.toHaveBeenCalled();
+            expect(updateProjectConfig).not.toHaveBeenCalled();
+            expect(updateExperimentalScripts).not.toHaveBeenCalled();
+        },
+    );
+
+    it('reports a missing old mod before an unsafe new id', () => {
+        expect(() => renameCmd('missing_mod', '../escape')).toThrow(
+            "Mod 'missing_mod' does not exist!",
+        );
+    });
+
     it('should log skipped binary files in verbose mode', () => {
         vi.mocked(fs.readFileSync).mockReturnValue('' as any);
 

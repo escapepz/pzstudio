@@ -1,4 +1,4 @@
-import { join } from 'path';
+import { isAbsolute, join, relative, sep } from 'path';
 import { existsSync, rmSync } from 'fs';
 import { expect } from '../expect';
 import { CliError } from '../errors';
@@ -45,6 +45,23 @@ export function deleteCmd(modId: string) {
     const projectPath = projectDir();
     const projectConfigPath = join(projectPath, 'project.json');
     const modPath = join(projectPath, modId);
+
+    // Validation refuses such an id on read; this belt keeps a delete that
+    // gets past it from removing anything outside the project.
+    const relativeModPath = relative(projectPath, modPath);
+    if (
+        relativeModPath === '' ||
+        isAbsolute(relativeModPath) ||
+        relativeModPath === '..' ||
+        relativeModPath.startsWith(`..${sep}`)
+    ) {
+        throw new CliError(
+            `Refusing to delete mod '${modId}': '${modPath}' is not a folder inside the project.`,
+            {
+                tryHint: `The mod id does not resolve inside the project directory, so nothing was deleted. Remove the entry from project.json by editing the file directly.`,
+            },
+        );
+    }
 
     const rawOutdir = readRawProjectOutdir(projectPath);
 
