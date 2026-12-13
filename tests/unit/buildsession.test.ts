@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MemoryFileSystem } from '../helpers/memory-file-system';
-import type { ProjectFileSystem } from '@pzstudio/platform';
+import type { DeleteOptions, ProjectFileSystem } from '@pzstudio/platform';
 import {
     BuildSession,
     BuildSessionHost,
@@ -196,6 +196,15 @@ describe('classifyDelta (pure)', () => {
                 planInput,
             ),
         ).toMatchObject({ kind: 'ignore' });
+    });
+
+    it('classifies a preview delete as workshop-preview', () => {
+        expect(
+            classifyDelta(
+                { type: 'delete', path: '/proj/workshop/preview.png' },
+                planInput,
+            ),
+        ).toEqual({ kind: 'workshop-preview' });
     });
 
     it('classifies mod files with their included variants', () => {
@@ -618,6 +627,126 @@ describe('BuildSession (fs-driven sync engine)', () => {
         expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).not.toContain(
             'description=',
         );
+        await session.stop();
+    });
+
+    it('removes preview.png from every variant when the source preview is deleted', async () => {
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(fs.files.has(`${MAIN_OUT}/preview.png`)).toBe(false);
+        expect(fs.files.has(`${DEV_OUT}/preview.png`)).toBe(false);
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(true);
+        await session.stop();
+    });
+
+    it('restores the workshop template preview when the template ships one', async () => {
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        await session.stop();
+    });
+
+    it('a locked preview delete is reported and the rest of the batch is still applied', async () => {
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.delete = async (uri: string, options?: DeleteOptions) => {
+            if (uri === `${MAIN_OUT}/preview.png`) {
+                throw Object.assign(new Error('EBUSY: busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.delete(uri, options);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+            {
+                type: 'change',
+                path: '/proj/my_mod/media/lua/shared/hello.lua',
+            },
+        ]);
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toMatch(/EBUSY|in use/);
+        expect(
+            await fs.readText(
+                `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(
+            await fs.readText(
+                `${DEV_OUT}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(fs.files.has(`${DEV_OUT}/preview.png`)).toBe(false);
+        await session.stop();
+    });
+
+    it('keeps the previous preview when the template preview cannot be read for a reason other than not-found', async () => {
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (failReads && uri === `${TEMPLATE_DIR}/preview.png`) {
+                throw Object.assign(new Error('EBUSY: resource busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        failReads = true;
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        failReads = false;
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toContain(`${TEMPLATE_DIR}/preview.png`);
+        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
         await session.stop();
     });
 
@@ -1208,7 +1337,7 @@ describe('BuildSession E1 ownership guard (fail-closed output mutation)', () => 
         await session.stop();
     });
 
-    it('workshop-text and preview writes respect the ownership boundary', async () => {
+    it('workshop-text and preview writes and deletes respect the ownership boundary', async () => {
         const { host, setConfig } = createHost(fs, config);
         const session = new BuildSession(host);
         await session.start();
@@ -1259,6 +1388,27 @@ describe('BuildSession E1 ownership guard (fail-closed output mutation)', () => 
                 '/proj/my_mod/nested-out/Sync Project - dev_branch/preview.png',
             ),
         ).toBe(true);
+
+        await fs.writeText(
+            '/proj/my_mod/nested-out/Sync Project/preview.png',
+            'user image',
+        );
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const deleteResult = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(deleteResult.errors).toHaveLength(1);
+        expect(deleteResult.errors[0]).toContain('Refusing preview.png delete');
+        expect(
+            await fs.readText(
+                '/proj/my_mod/nested-out/Sync Project/preview.png',
+            ),
+        ).toBe('user image');
+        expect(
+            fs.files.has(
+                '/proj/my_mod/nested-out/Sync Project - dev_branch/preview.png',
+            ),
+        ).toBe(false);
         await session.stop();
     });
 });

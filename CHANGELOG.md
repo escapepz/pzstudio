@@ -107,6 +107,7 @@ tool-only releases. Game compatibility is declared separately in
 - **`project.json` is never deleted before it is replaced** — the atomic writer renames the new file over the old one, so a crash between the two steps can no longer leave a project without its manifest.
 - **A typo in `build.modInfo` is reported instead of overwriting** — `auto`, `skip` and `auto-if-missing` are the accepted values; anything else fails validation with a message naming the field, and the build planner treats an unknown value as `auto-if-missing`.
 - **A failed `description.txt` read no longer empties the Workshop description** — development sync keeps the previous description in both outputs and reports the read error; a deleted file still clears it, as a full build does.
+- **Deleting `workshop/preview.png` removes it from the synced output** — development sync propagates a deleted or renamed preview instead of shipping the old image.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 

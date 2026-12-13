@@ -3,6 +3,7 @@ import {
     F23Fs,
     MOD_ROOT,
     PROJECT_DIR,
+    TEMPLATE_DIR,
     configFor,
     createHost,
     keysUnder,
@@ -378,6 +379,124 @@ describe('F23-WB: incremental sync through planted aliases (B4-iii/B4-iv, no rac
         expect(await fs.readText('/ext-leaf/lua/hello.lua')).toBe(
             'LEAF-VICTIM-BYTES',
         );
+    });
+
+    it('refuses a preview delete that would restore the template preview through a file symlink into an external victim (B4-iv leaf form)', async () => {
+        const { fs, host } = await fixture();
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const session = new BuildSession(host);
+        await session.start(['main']);
+        await fs.writeText('/ext-leaf/preview.png', 'LEAF-VICTIM-BYTES');
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        await fs.delete(`${MAIN_OUT}/preview.png`);
+        fs.links.set(`${MAIN_OUT}/preview.png`, '/ext-leaf/preview.png');
+
+        const result = await session.apply([
+            { type: 'delete', path: `${PROJECT_DIR}\\workshop\\preview.png` },
+        ]);
+
+        expect(result.errors.length).toBeGreaterThan(0);
+        expect(result.errors[0]).toMatch(/^Refusing preview\.png delete/);
+        expect(result.errors.join('\n')).toMatch(/symbolic link/);
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText('/ext-leaf/preview.png')).toBe(
+            'LEAF-VICTIM-BYTES',
+        );
+    });
+
+    it('refuses a preview delete that would restore the template preview into an unowned in-mod root, and restores it in the owned variant', async () => {
+        const { fs, holder, host } = await fixture();
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        const session = new BuildSession(host);
+        await session.start();
+        const nestedMain = variantRoot(`${MOD_ROOT}/nested-out`, 'main');
+        const nestedDev = variantRoot(`${MOD_ROOT}/nested-out`, 'development');
+        holder.config = configFor(`${MOD_ROOT}/nested-out`);
+        await fs.writeText(`${nestedMain}/workshop.txt`, 'user text');
+        const refused = await session.apply([
+            { type: 'change', path: `${PROJECT_DIR}\\project.json` },
+        ]);
+        expect(refused.errors).toHaveLength(1);
+
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        await session.apply([
+            { type: 'change', path: `${PROJECT_DIR}\\workshop\\preview.png` },
+        ]);
+        expect(await fs.readText(`${nestedDev}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: `${PROJECT_DIR}\\workshop\\preview.png` },
+        ]);
+
+        expect(result.errors.length).toBeGreaterThan(0);
+        expect(result.errors[0]).toMatch(/^Refusing preview\.png delete/);
+        expect(await fs.readText(`${nestedMain}/workshop.txt`)).toBe(
+            'user text',
+        );
+        expect(fs.files.has(`${nestedMain}/preview.png`)).toBe(false);
+        expect(await fs.readText(`${nestedDev}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        expect(result.incremental).toBe(1);
+    });
+
+    it('refuses a preview delete whose output root is a symlink into an external directory, with no template preview (B4-iii)', async () => {
+        const { fs, host } = await fixture();
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const session = new BuildSession(host);
+        await session.start(['main']);
+        await fs.delete(`${MAIN_OUT}`, { recursive: true });
+        await fs.writeText('/ext-victim-preview/preview.png', 'VICTIM-BYTES');
+        await fs.writeText('/ext-victim-preview/keep.txt', 'KEEP');
+        fs.links.set(`${MAIN_OUT}`, '/ext-victim-preview');
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+
+        const result = await session.apply([
+            { type: 'delete', path: `${PROJECT_DIR}\\workshop\\preview.png` },
+        ]);
+
+        expect(result.errors.length).toBeGreaterThan(0);
+        expect(result.errors[0]).toMatch(/^Refusing preview\.png delete/);
+        expect(result.errors.join('\n')).toMatch(/symbolic link/);
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText('/ext-victim-preview/preview.png')).toBe(
+            'VICTIM-BYTES',
+        );
+        expect(await fs.readText('/ext-victim-preview/keep.txt')).toBe('KEEP');
+    });
+
+    it('refuses a preview delete that would restore the template preview over a foreign preview in an unowned in-mod root', async () => {
+        const { fs, holder, host } = await fixture();
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const session = new BuildSession(host);
+        await session.start();
+        const nestedMain = variantRoot(`${MOD_ROOT}/nested-out`, 'main');
+        const nestedDev = variantRoot(`${MOD_ROOT}/nested-out`, 'development');
+        holder.config = configFor(`${MOD_ROOT}/nested-out`);
+        await fs.writeText(`${nestedMain}/preview.png`, 'user image');
+        const refused = await session.apply([
+            { type: 'change', path: `${PROJECT_DIR}\\project.json` },
+        ]);
+        expect(refused.errors).toHaveLength(1);
+        expect(await fs.readText(`${nestedDev}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: `${PROJECT_DIR}\\workshop\\preview.png` },
+        ]);
+
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toMatch(/^Refusing preview\.png delete: /);
+        expect(await fs.readText(`${nestedMain}/preview.png`)).toBe(
+            'user image',
+        );
+        expect(await fs.readText(`${nestedDev}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        expect(result.incremental).toBe(1);
     });
 });
 

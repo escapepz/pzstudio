@@ -564,9 +564,7 @@ export class BuildSession {
                     workshopTextNeeded = true;
                     break;
                 case 'workshop-preview':
-                    if (delta.type !== 'delete') {
-                        previews.push(delta);
-                    }
+                    previews.push(delta);
                     break;
                 case 'mod-scoped':
                     this.log(
@@ -598,7 +596,11 @@ export class BuildSession {
             await this.rewriteWorkshopText(result);
         }
         for (const preview of previews) {
-            await this.copyPreview(preview, result);
+            if (preview.type === 'delete') {
+                await this.removePreview(result);
+            } else {
+                await this.copyPreview(preview, result);
+            }
         }
 
         if (scopedByMod.size > 0) {
@@ -871,41 +873,125 @@ export class BuildSession {
         delta: FileDelta,
         result: SessionApplyResult,
     ): Promise<void> {
-        const planInput = this.planInput!;
         for (const variant of this.variants) {
             try {
-                const outPath = resolveBuildOutputPath(
-                    planInput.config,
-                    variant,
+                await this.writePreview(variant, 'copy', () =>
+                    this.host.fs.read(delta.path),
                 );
-                const target = joinPosix(outPath, 'preview.png');
-                const claimsRoot = this.unclaimedRootKey(outPath);
-                await assertNoAliasRoute(
-                    this.host.fs,
-                    planInput.config.outdir,
-                    target,
-                    'write',
-                    `preview.png copy '${target}'`,
+                result.incremental += 1;
+            } catch (e) {
+                result.errors.push(describeError(e));
+            }
+        }
+    }
+
+    private async removePreview(result: SessionApplyResult): Promise<void> {
+        const planInput = this.planInput!;
+        const templatePreviewPath = joinPosix(
+            planInput.workshopTemplateDir,
+            'preview.png',
+        );
+        let templatePreview: Uint8Array | undefined;
+        try {
+            templatePreview = await this.host.fs.read(templatePreviewPath);
+        } catch (e) {
+            if (!isMissingSource(e)) {
+                result.errors.push(
+                    `preview.png not removed: reading '${templatePreviewPath}' failed (${describeError(
+                        e,
+                    )}) — the outputs keep their previous preview.`,
                 );
-                if (claimsRoot && this.guardsE1Territory(outPath, planInput)) {
-                    await assertWritableOwnedOrEmptyDestination(
-                        this.host.fs,
-                        `preview.png copy into '${target}'`,
-                        outPath,
-                        this.ownedOutputPaths,
+                return;
+            }
+        }
+        for (const variant of this.variants) {
+            try {
+                if (templatePreview) {
+                    // A full build leaves the template's preview in place
+                    // when the project has none.
+                    await this.writePreview(
+                        variant,
+                        'delete',
+                        async () => templatePreview,
+                        true,
                     );
-                }
-                await this.host.fs.write(
-                    target,
-                    await this.host.fs.read(delta.path),
-                );
-                if (claimsRoot) {
-                    this.ownedOutputPaths.add(claimsRoot);
+                } else {
+                    const outPath = resolveBuildOutputPath(
+                        planInput.config,
+                        variant,
+                    );
+                    const target = joinPosix(outPath, 'preview.png');
+                    await assertNoAliasRoute(
+                        this.host.fs,
+                        planInput.config.outdir,
+                        target,
+                        'delete',
+                        `preview.png delete '${target}'`,
+                    );
+                    await this.assertPreviewOwnedOrEmpty(outPath, target);
+                    await this.host.fs.delete(target, { recursive: true });
                 }
                 result.incremental += 1;
             } catch (e) {
                 result.errors.push(describeError(e));
             }
+        }
+    }
+
+    /**
+     * Writes one variant's `preview.png` behind the write-side guards: the
+     * route check in write mode, because a write follows a link at the leaf,
+     * and, for a guarded unclaimed root, the write boundary. `read` runs only
+     * once the guards passed, so a refused variant never reads its source.
+     *
+     * `requireOwnedLeaf` is the restore's extra guard: it replaces the
+     * project's preview, so what sits at the leaf must be owned or empty too.
+     */
+    private async writePreview(
+        variant: BuildVariant,
+        action: 'copy' | 'delete',
+        read: () => Promise<Uint8Array>,
+        requireOwnedLeaf = false,
+    ): Promise<void> {
+        const planInput = this.planInput!;
+        const outPath = resolveBuildOutputPath(planInput.config, variant);
+        const target = joinPosix(outPath, 'preview.png');
+        await assertNoAliasRoute(
+            this.host.fs,
+            planInput.config.outdir,
+            target,
+            'write',
+            `preview.png ${action} '${target}'`,
+        );
+        if (requireOwnedLeaf) {
+            await this.assertPreviewOwnedOrEmpty(outPath, target);
+        }
+        const claimsRoot = this.unclaimedRootKey(outPath);
+        if (claimsRoot && this.guardsE1Territory(outPath, planInput)) {
+            await assertWritableOwnedOrEmptyDestination(
+                this.host.fs,
+                `preview.png ${action} into '${target}'`,
+                outPath,
+                this.ownedOutputPaths,
+            );
+        }
+        await this.host.fs.write(target, await read());
+        if (claimsRoot) {
+            this.ownedOutputPaths.add(claimsRoot);
+        }
+    }
+
+    private async assertPreviewOwnedOrEmpty(
+        outPath: string,
+        target: string,
+    ): Promise<void> {
+        if (this.guardsE1Territory(outPath, this.planInput!)) {
+            await assertOwnedOrEmptyDestination(
+                this.host.fs,
+                'preview.png delete',
+                target,
+                this.ownedOutputPaths,
+            );
         }
     }
 }
