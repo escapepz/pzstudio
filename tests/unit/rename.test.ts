@@ -9,7 +9,7 @@ import {
     readProjectConfig,
     updateProjectConfig,
     updateExperimentalScripts,
-    getFilesRecursively,
+    collectRewritableFiles,
 } from '../../packages/cli/src/lib/helper';
 import { scaffoldProject } from '../../packages/cli/src/lib/templateManager';
 
@@ -24,7 +24,7 @@ vi.mock('../../packages/cli/src/lib/helper', async (importOriginal) => ({
     readProjectConfig: vi.fn(),
     updateProjectConfig: vi.fn(),
     updateExperimentalScripts: vi.fn(),
-    getFilesRecursively: vi.fn(),
+    collectRewritableFiles: vi.fn(),
 }));
 
 describe('renameCmd', () => {
@@ -44,9 +44,8 @@ describe('renameCmd', () => {
         vi.mocked(scaffoldProject).mockReturnValue(undefined as any);
         vi.mocked(updateProjectConfig).mockReturnValue(undefined as any);
         vi.mocked(updateExperimentalScripts).mockReturnValue(undefined as any);
-        vi.mocked(getFilesRecursively).mockReturnValue([
+        vi.mocked(collectRewritableFiles).mockReturnValue([
             '/proj/new_mod/scripts/script.lua',
-            '/proj/new_mod/media/texture.png',
         ] as any);
 
         vi.mocked(fs.existsSync).mockImplementation((p: any) => {
@@ -65,32 +64,32 @@ describe('renameCmd', () => {
 
     const norm = (p: any) => String(p).replace(/\\/g, '/');
 
-    it('should replace the mod id in text files', () => {
+    it('should replace the mod id in text files through a temp file', () => {
         vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
 
         renameCmd('old_mod', 'new_mod');
 
+        expect(
+            vi
+                .mocked(collectRewritableFiles)
+                .mock.calls.map(([dir]) => norm(dir)),
+        ).toEqual(['/proj/new_mod']);
         expect(fs.writeFileSync).toHaveBeenCalledWith(
-            '/proj/new_mod/scripts/script.lua',
+            '/proj/new_mod/scripts/script.lua.tmp',
             'new_mod says hi',
             { encoding: 'utf-8' },
         );
-    });
-
-    it('should skip binary files entirely (no read, no write)', () => {
-        vi.mocked(fs.readFileSync).mockReturnValue('old_mod' as any);
-
-        renameCmd('old_mod', 'new_mod');
-
-        const pngRead = vi
-            .mocked(fs.readFileSync)
-            .mock.calls.find((c) => String(c[0]).endsWith('texture.png'));
-        expect(pngRead).toBeUndefined();
-
-        const pngWrite = vi
-            .mocked(fs.writeFileSync)
-            .mock.calls.find((c) => String(c[0]).endsWith('texture.png'));
-        expect(pngWrite).toBeUndefined();
+        expect(fs.renameSync).toHaveBeenCalledWith(
+            '/proj/new_mod/scripts/script.lua.tmp',
+            '/proj/new_mod/scripts/script.lua',
+        );
+        expect(
+            vi
+                .mocked(fs.writeFileSync)
+                .mock.calls.find(
+                    ([path]) => path === '/proj/new_mod/scripts/script.lua',
+                ),
+        ).toBeUndefined();
     });
 
     it('should move the mod entry from old id to new id in project.json', () => {
@@ -141,16 +140,6 @@ describe('renameCmd', () => {
         );
     });
 
-    it('should log skipped binary files in verbose mode', () => {
-        vi.mocked(fs.readFileSync).mockReturnValue('' as any);
-
-        renameCmd('old_mod', 'new_mod');
-
-        expect(logger.verbose).toHaveBeenCalledWith(
-            expect.stringContaining('texture.png'),
-        );
-    });
-
     it('warns for subdirectories carrying the old mod id (media/lua/<ctx>/<old-id>)', () => {
         vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
         vi.mocked(fs.readdirSync).mockImplementation((dir: any) => {
@@ -174,7 +163,12 @@ describe('renameCmd', () => {
         expect(
             fs.existsSync(join('/proj', 'new_mod/media/lua/client/old_mod')),
         ).toBe(true);
-        expect(fs.renameSync).not.toHaveBeenCalled();
+        // The rewritten files pass through temp renames; the folder is not
+        // moved at this commit, so its pair must never be renamed.
+        expect(fs.renameSync).not.toHaveBeenCalledWith(
+            '/proj/old_mod',
+            '/proj/new_mod',
+        );
 
         const warned = vi
             .mocked(logger.warn)
@@ -192,9 +186,13 @@ describe('renameCmd', () => {
             .map(norm);
         expect(scaffolded).toEqual(['/proj/old_mod', '/proj/new_mod']);
         expect(fs.writeFileSync).toHaveBeenCalledWith(
-            '/proj/new_mod/scripts/script.lua',
+            '/proj/new_mod/scripts/script.lua.tmp',
             'new_mod says hi',
             { encoding: 'utf-8' },
+        );
+        expect(fs.renameSync).toHaveBeenCalledWith(
+            '/proj/new_mod/scripts/script.lua.tmp',
+            '/proj/new_mod/scripts/script.lua',
         );
         const updated = vi.mocked(updateProjectConfig).mock.calls[0][1] as any;
         expect(updated.mods.old_mod).toBeUndefined();
@@ -338,6 +336,12 @@ describe('renameCmd', () => {
         expect(output).toContain(
             "Would warn: subdirectory '/proj/old_mod/media/lua/server/old_mod' still carries the old mod id 'old_mod'",
         );
+        expect(output).toContain(
+            "Would: rewrite occurrences of 'old_mod' in the folder's text files with 'new_mod' (whole tokens only; path and URL segments are left alone)",
+        );
+        expect(output).toContain(
+            "Would: rewrite a reference to a file named 'old_mod.<ext>' while the file keeps its name",
+        );
         expect(
             output.filter((message) =>
                 message.includes('Would: rename subdirectory'),
@@ -348,5 +352,123 @@ describe('renameCmd', () => {
         expect(fs.rmSync).not.toHaveBeenCalled();
         expect(scaffoldProject).not.toHaveBeenCalled();
         expect(updateProjectConfig).not.toHaveBeenCalled();
+    });
+
+    const rewrittenThrough = (
+        oldModId: string,
+        newModId: string,
+        content: string,
+    ): string | undefined => {
+        vi.mocked(readProjectConfig).mockReturnValue({
+            ...project,
+            mods: { [oldModId]: { name: 'Old', description: 'd' } },
+        } as any);
+        vi.mocked(fs.existsSync).mockImplementation(
+            (p: any) => norm(p) === `/proj/${oldModId}`,
+        );
+        const file = `/proj/${newModId}/scripts/script.lua`;
+        vi.mocked(collectRewritableFiles).mockReturnValue([file] as any);
+        vi.mocked(fs.readFileSync).mockReturnValue(content as any);
+
+        renameCmd(oldModId, newModId);
+
+        const written = vi
+            .mocked(fs.writeFileSync)
+            .mock.calls.find(([path]) => norm(path).startsWith(file));
+        return written?.[1] as string | undefined;
+    };
+
+    it('leaves identifiers that merely contain the old id untouched', () => {
+        expect(
+            rewrittenThrough('test', 'new', 'local latest = testmap(my_test)'),
+        ).toBeUndefined();
+    });
+
+    it('rewrites whole tokens only', () => {
+        expect(
+            rewrittenThrough(
+                'test',
+                'new',
+                'id=test\nprint("test")\nSandboxVars.test = 1\n',
+            ),
+        ).toBe('id=new\nprint("new")\nSandboxVars.new = 1\n');
+    });
+
+    it('treats a hyphen as part of a token', () => {
+        expect(
+            rewrittenThrough(
+                'my-mod',
+                'new-mod',
+                'id=my-mod\ndata-my-mod=1\nrequire=my-mod-lite\n',
+            ),
+        ).toBe('id=new-mod\ndata-my-mod=1\nrequire=my-mod-lite\n');
+    });
+
+    it('escapes regex metacharacters in the old id', () => {
+        expect(
+            rewrittenThrough('a.b+c', 'new', 'id=a.b+c\naxbqc\naxbc\n'),
+        ).toBe('id=new\naxbqc\naxbc\n');
+    });
+
+    it('does not interpret replacement patterns in the new id', () => {
+        expect(rewrittenThrough('test', 'x$&y', 'id=test')).toBe('id=x$&y');
+    });
+
+    it('leaves path and URL segments alone', () => {
+        expect(
+            rewrittenThrough(
+                'test',
+                'new',
+                'url=https://github.com/who/test\n"media/lua/server/test/"\nmklink /J "C:\\mods\\test" "."\n',
+            ),
+        ).toBeUndefined();
+    });
+
+    it('preserves CRLF and a UTF-8 BOM', () => {
+        expect(rewrittenThrough('test', 'new', '\uFEFFid=test\r\n')).toBe(
+            '\uFEFFid=new\r\n',
+        );
+    });
+});
+
+describe('collectRewritableFiles', () => {
+    const norm = (p: any) => String(p).replace(/\\/g, '/');
+    const entry = (name: string, kind: 'dir' | 'link' | 'file') =>
+        ({
+            name,
+            isDirectory: () => kind !== 'file',
+            isSymbolicLink: () => kind === 'link',
+            isFile: () => kind === 'file',
+        }) as any;
+
+    it('never enters a link entry, even one the listing also reports as a directory', async () => {
+        const actual = await vi.importActual<
+            typeof import('../../packages/cli/src/lib/helper')
+        >('../../packages/cli/src/lib/helper');
+        vi.mocked(fs.readdirSync).mockImplementation((dir: any) => {
+            const entries: Record<string, any[]> = {
+                '/proj/old_mod': [
+                    entry('media', 'dir'),
+                    entry('linked', 'link'),
+                    entry('mod.info', 'file'),
+                ],
+                '/proj/old_mod/media': [entry('a.lua', 'file')],
+                '/proj/old_mod/linked': [entry('secret.lua', 'file')],
+            };
+            return entries[norm(dir)] ?? [];
+        });
+        vi.mocked(fs.openSync).mockReturnValue(1 as any);
+        vi.mocked(fs.readSync).mockImplementation(((_fd: any, buffer: any) =>
+            buffer.write('id=old_mod')) as any);
+
+        const files = actual.collectRewritableFiles('/proj/old_mod').map(norm);
+
+        expect(files).toEqual([
+            '/proj/old_mod/media/a.lua',
+            '/proj/old_mod/mod.info',
+        ]);
+        expect(
+            vi.mocked(fs.readdirSync).mock.calls.map(([dir]) => norm(dir)),
+        ).not.toContain('/proj/old_mod/linked');
     });
 });

@@ -1,8 +1,9 @@
-import { join, extname } from 'path';
+import { join } from 'path';
 import {
     existsSync,
     readdirSync,
     readFileSync,
+    renameSync,
     rmSync,
     writeFileSync,
 } from 'fs';
@@ -11,9 +12,9 @@ import { CliError } from '../errors';
 import { CliUsageError } from '../parser';
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
-import { BINARY_FILE_EXTENSIONS, isValidModId } from '@pzstudio/core';
+import { isValidModId } from '@pzstudio/core';
 import {
-    getFilesRecursively,
+    collectRewritableFiles,
     projectDir,
     readProjectConfig,
     updateExperimentalScripts,
@@ -55,6 +56,38 @@ function collectSubdirectoriesCarryingOldId(
     };
     walk(root);
     return paths;
+}
+
+export function rewriteModIdTokens(
+    content: string,
+    oldModId: string,
+    newModId: string,
+): string {
+    const escaped = oldModId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const token = new RegExp(`(?<![\\w\\\\/-])${escaped}(?![\\w-])`, 'g');
+    return content.replace(token, () => newModId);
+}
+
+export function rewriteModIdTokensInFile(
+    file: string,
+    oldModId: string,
+    newModId: string,
+): boolean {
+    const content = readFileSync(file, 'utf-8');
+    const rewritten = rewriteModIdTokens(content, oldModId, newModId);
+    if (rewritten === content) {
+        return false;
+    }
+
+    const tempPath = `${file}.tmp`;
+    try {
+        writeFileSync(tempPath, rewritten, { encoding: 'utf-8' });
+        renameSync(tempPath, file);
+    } catch (_e) {
+        rmSync(tempPath, { force: true });
+        writeFileSync(file, rewritten, { encoding: 'utf-8' });
+    }
+    return true;
 }
 
 function warnSubdirectoriesCarryingOldId(
@@ -111,7 +144,10 @@ export function renameCmd(oldModId: string, newModId: string) {
         if (folderExists) {
             log(`Would: rename folder '${oldPath}' to '${newPath}'`);
             log(
-                `Would: rewrite occurrences of '${oldModId}' in the folder's text files with '${newModId}'`,
+                `Would: rewrite occurrences of '${oldModId}' in the folder's text files with '${newModId}' (whole tokens only; path and URL segments are left alone)`,
+            );
+            log(
+                `Would: rewrite a reference to a file named '${oldModId}.<ext>' while the file keeps its name`,
             );
             for (const path of collectSubdirectoriesCarryingOldId(
                 oldPath,
@@ -143,19 +179,11 @@ export function renameCmd(oldModId: string, newModId: string) {
         rmSync(oldPath, { force: true, recursive: true });
     }
 
-    getFilesRecursively(newPath).forEach((file) => {
-        if (BINARY_FILE_EXTENSIONS.has(extname(file).toLowerCase())) {
-            verbose(`Skipping binary file: ${file}`);
-            return;
-        }
-
-        const content = readFileSync(file, 'utf-8');
-        const newContent = content.replaceAll(oldModId, newModId);
-        if (content !== newContent) {
-            writeFileSync(file, newContent, { encoding: 'utf-8' });
+    for (const file of collectRewritableFiles(newPath)) {
+        if (rewriteModIdTokensInFile(file, oldModId, newModId)) {
             log(`- Updated file ${file} with new mod id '${newModId}'`);
         }
-    });
+    }
 
     warnSubdirectoriesCarryingOldId(
         collectSubdirectoriesCarryingOldId(newPath, oldModId),

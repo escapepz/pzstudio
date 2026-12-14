@@ -111,6 +111,7 @@ tool-only releases. Game compatibility is declared separately in
 - **Development sync rebuilds a vanished output folder** — if `dist/<Item>` was removed while sync was running (for example by `pzstudio clean` in another terminal), the next save performs a full rebuild instead of writing a partial item.
 - **Mod ids must be safe folder names** — `project.json` validation rejects ids that contain path separators, a drive colon, Windows-invalid characters or reserved device names; `rename` refuses such a new id before touching anything, and `delete` never removes a path outside the project.
 - **`add` and `new` refuse a name whose mod id is not a safe folder name** — a name such as `Nul` or `Com1` no longer creates a project that validation then rejects; the command stops with exit 2 before anything is written.
+- **`rename` rewrites whole words only** — renaming `test` no longer corrupts `latest` or `testmap`; URLs and folder paths that contain the old id are left alone, and `.git`, link targets and ignored files are never rewritten.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 

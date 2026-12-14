@@ -428,12 +428,12 @@ flowchart TD
     E -- "no (and new folder also missing)" --> ERR4["ERR: Mod folder 'old' was not found on disk. ..."]
     E -- yes --> DR{"--dry-run?"}
     E -- "no, config-only entry" --> DR2{"--dry-run?"}
-    DR -- yes --> DRP["Would: rename folder ...<br/>Would: rewrite occurrences in text files ...<br/>No files were changed."]
+    DR -- yes --> DRP["Would: rename folder ...<br/>Would: rewrite occurrences in text files (whole tokens only, path and URL segments are left alone) ...<br/>Would: rewrite a reference to a file named 'old.<ext>' while the file keeps its name<br/>No files were changed."]
     DR2 -- yes --> DRP2["Would: rename the project.json mods key ...<br/>No files were changed."]
     DR -- no --> GATE
     DR2 -- no --> GATE["confirmDestructive()<br/>(same policy as delete)"]
     GATE -- proceed --> F["scaffold old folder → new folder<br/>then delete old"]
-    F --> G["rewrite file contents: replace old id<br/>in every text file (binary skipped)"]
+    F --> G["rewrite file contents: whole-token occurrences of the old id<br/>in the folder's text files (path and URL segments are left alone)"]
     G --> H["rename mods key, keep fields"]
     H --> I{"old id in<br/>excludes?"}
     I -- yes --> J["rewrite excludes entry to new id"]
@@ -451,9 +451,15 @@ flowchart TD
     style END0 fill:#95a5a6,color:#fff
 ```
 
-Only the **id** changes (folder + project.json key + occurrences inside files);
-the mod's `name` field is untouched, and an excluded mod stays excluded under its new id.
-Binary extensions are skipped to avoid corruption. A config-only entry (no folder on
+Only the **id** changes (folder + project.json key + whole-token occurrences inside
+files; path and URL segments are left alone); the mod's `name` field is untouched, and
+an excluded mod stays excluded under its new id. Renaming `test` rewrites
+`SandboxVars.test` and `print("test")`, but leaves `latest`, `testmap`, `my_test` and
+`media/lua/server/test/` alone; a reference to `test.png` is rewritten while the file
+keeps its name. The rewrite never enters `.git` directories or links, never touches
+files the mod's own `.gitignore` / `.pzstudioignore` match, and skips files that are
+not UTF-8 text (a NUL byte or invalid UTF-8 in the first 8 KB) to avoid corruption.
+A config-only entry (no folder on
 disk) can be renamed: only the project.json key moves
 (`packages/cli/src/lib/commands/rename.ts:60-131`).
 The old id's built outputs (`dist/<oldModId>` + its deployment slot) are NOT

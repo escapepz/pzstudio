@@ -230,6 +230,26 @@ describe('real env: project lifecycle commands', () => {
             expect(workspace.read(luaPath)).toContain('owned by renamed_mod');
         });
 
+        it('keeps the mod.info URL segment', async () => {
+            writeProjectFixture(workspace);
+            workspace.write(
+                'disk_mod/mod.info',
+                'id=disk_mod\nurl=https://github.com/who/disk_mod\n',
+            );
+
+            const result = await workspace.run([
+                'rename',
+                'disk_mod',
+                'renamed_mod',
+                '--yes',
+            ]);
+            expect(result.exitCode).toBe(0);
+
+            expect(workspace.read('renamed_mod/mod.info')).toBe(
+                'id=renamed_mod\nurl=https://github.com/who/disk_mod\n',
+            );
+        });
+
         it('previews a dry run without changing anything', async () => {
             writeProjectFixture(workspace);
             workspace.write(

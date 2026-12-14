@@ -1,10 +1,13 @@
 import { homedir } from 'os';
-import { basename, dirname, join, resolve } from 'path';
+import { basename, dirname, join, relative, resolve } from 'path';
 import {
+    closeSync,
     existsSync,
     mkdirSync,
+    openSync,
     readFileSync,
     readdirSync,
+    readSync,
     renameSync,
     rmSync,
     statSync,
@@ -31,12 +34,15 @@ import {
     readGlobalConfig,
     writeGlobalConfig,
 } from './templateManager';
+import { parseIgnoreEntries } from './ignore-rules';
 import {
     ValidationContext,
     validateProject,
     migration,
     applyProjectDefaults as applyProjectDefaultsPure,
+    createIgnoreMatcher,
     type MigrationHostOptions,
+    type IgnoreRuleSet,
 } from '@pzstudio/core';
 
 export function migrationHostOptions(): MigrationHostOptions {
@@ -515,6 +521,95 @@ export function getFilesRecursively(dir: string, filelist: string[] = []) {
             : filelist.concat(join(dir, file));
     });
     return filelist;
+}
+
+const TEXT_HEAD_BYTES = 8 * 1024;
+
+function decodesAsUtf8(bytes: Buffer): boolean {
+    try {
+        // stream: a character cut at the end of the head is not an error.
+        // A fresh decoder each time: a reused one would carry that cut over.
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes, {
+            stream: true,
+        });
+        return true;
+    } catch (_e) {
+        return false;
+    }
+}
+
+function isTextFile(path: string): boolean {
+    let head: Buffer;
+    try {
+        const fd = openSync(path, 'r');
+        try {
+            const bytes = Buffer.alloc(TEXT_HEAD_BYTES);
+            const bytesRead = readSync(fd, bytes, 0, bytes.length, 0);
+            head = bytes.subarray(0, bytesRead);
+        } finally {
+            closeSync(fd);
+        }
+    } catch (e) {
+        warn(
+            `Could not read '${path}' (${(e as Error).message}); it is left unchanged.`,
+        );
+        return false;
+    }
+
+    const text = !head.includes(0) && decodesAsUtf8(head);
+    if (!text) {
+        verbose(`Skipping non-text file: ${path}`);
+    }
+    return text;
+}
+
+function readIgnoreRules(dir: string): IgnoreRuleSet | undefined {
+    const read = (name: string): string[] | null => {
+        const file = join(dir, name);
+        if (!existsSync(file)) return null;
+        try {
+            return parseIgnoreEntries(readFileSync(file, 'utf-8'));
+        } catch (_e) {
+            warn(`Failed to read ${name} at ${file}.`);
+            return null;
+        }
+    };
+    const pzstudio = read('.pzstudioignore');
+    const git = read('.gitignore');
+    return pzstudio === null && git === null ? undefined : { pzstudio, git };
+}
+
+type IgnoreScope = {
+    dir: string;
+    isIgnored: (path: string) => boolean;
+};
+
+/**
+ * The files under `root` that a mod-id rewrite may touch: the text files
+ * (no NUL byte and valid UTF-8 in the first 8 KB) outside `.git` entries and
+ * links, minus what the folder's own `.gitignore` / `.pzstudioignore` match.
+ */
+export function collectRewritableFiles(root: string): string[] {
+    const files: string[] = [];
+    const walk = (dir: string, inherited: IgnoreScope | undefined): void => {
+        // The closest directory carrying rules decides, as for the scaffold copy.
+        const rules = readIgnoreRules(dir);
+        const scope = rules
+            ? { dir, isIgnored: createIgnoreMatcher({ '': rules }).isIgnored }
+            : inherited;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const path = join(dir, entry.name);
+            if (entry.isSymbolicLink() || entry.name === '.git') continue;
+            if (scope?.isIgnored(relative(scope.dir, path))) continue;
+            if (entry.isDirectory()) {
+                walk(path, scope);
+            } else if (entry.isFile() && isTextFile(path)) {
+                files.push(path);
+            }
+        }
+    };
+    walk(root, undefined);
+    return files;
 }
 
 export function migrateStoreDirIfNeeded() {
