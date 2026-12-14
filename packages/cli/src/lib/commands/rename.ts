@@ -1,5 +1,11 @@
 import { join, extname } from 'path';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+    existsSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from 'fs';
 import { expect } from '../expect';
 import { CliError } from '../errors';
 import { addHelp } from '../help';
@@ -12,7 +18,7 @@ import {
     updateExperimentalScripts,
     updateProjectConfig,
 } from '../helper';
-import { engineIo, info, log, verbose } from '../logger';
+import { engineIo, info, log, verbose, warn } from '../logger';
 import { scaffoldProject } from '../templateManager';
 import { confirmDestructive } from '../interaction';
 import { hasFlag } from '../args';
@@ -29,27 +35,55 @@ addHelp(
         pzstudio rename <oldModId> <newModId> --dry-run - Preview what would be renamed without changing anything.`,
 );
 
+function collectSubdirectoriesCarryingOldId(
+    root: string,
+    oldModId: string,
+): string[] {
+    const paths: string[] = [];
+    const walk = (dir: string): void => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (entry.isSymbolicLink() || !entry.isDirectory()) {
+                continue;
+            }
+            const childPath = join(dir, entry.name);
+            walk(childPath);
+            if (entry.name.includes(oldModId)) {
+                paths.push(childPath);
+            }
+        }
+    };
+    walk(root);
+    return paths;
+}
+
+function warnSubdirectoriesCarryingOldId(
+    paths: string[],
+    oldModId: string,
+): void {
+    for (const path of paths) {
+        warn(
+            `subdirectory '${path}' still carries the old mod id '${oldModId}'`,
+        );
+    }
+}
+
 export function renameCmd(oldModId: string, newModId: string) {
     const projectPath = projectDir();
     const projectConfig = readProjectConfig(undefined, true, engineIo());
 
-    // Check if we are in a project directory
     if (!projectConfig) {
         throw new CliError('No pzstudio project found.');
     }
 
-    // Validate params
     expect('param [oldModId]', oldModId, 'string');
     expect('param [newModId]', newModId, 'string');
 
-    // Check if old mod id already exists
     if (!projectConfig.mods[oldModId]) {
         throw new CliError(`Mod '${oldModId}' does not exist!`, {
             tryHint: `Run 'pzstudio list' to see the mods of this project.`,
         });
     }
 
-    // Check if mod already exists
     if (
         projectConfig.mods[newModId] ||
         existsSync(join(projectPath, newModId))
@@ -57,8 +91,6 @@ export function renameCmd(oldModId: string, newModId: string) {
         throw new Error(`A mod with id '${newModId}' already exists!`);
     }
 
-    // The mod folder is required to rewrite occurrences of the old id in the
-    // mod's files; a config-only entry has nothing to rewrite.
     const oldPath = join(projectPath, oldModId);
     const newPath = join(projectPath, newModId);
     const folderExists = existsSync(oldPath);
@@ -68,13 +100,20 @@ export function renameCmd(oldModId: string, newModId: string) {
         );
     }
 
-    // Dry run (CLI-9): compute the plan, show it, change nothing.
     if (hasFlag('dry-run')) {
         if (folderExists) {
             log(`Would: rename folder '${oldPath}' to '${newPath}'`);
             log(
                 `Would: rewrite occurrences of '${oldModId}' in the folder's text files with '${newModId}'`,
             );
+            for (const path of collectSubdirectoriesCarryingOldId(
+                oldPath,
+                oldModId,
+            )) {
+                log(
+                    `Would warn: subdirectory '${path}' still carries the old mod id '${oldModId}'`,
+                );
+            }
         }
         log(
             `Would: rename the project.json mods key '${oldModId}' to '${newModId}'`,
@@ -83,16 +122,12 @@ export function renameCmd(oldModId: string, newModId: string) {
         return;
     }
 
-    // Destructive consent (CLI-9): prompts on a TTY unless --yes; refused
-    // with a usage error in non-interactive sessions without --yes; the
-    // embedded API never prompts (the host owns confirmation).
     confirmDestructive(
         'rename',
         [oldModId, newModId],
         `Rename mod '${oldModId}' to '${newModId}' (folder + project.json key)?`,
     );
 
-    // Rename mod
     if (folderExists) {
         info(`- Renaming mod '${oldModId}' to '${newModId}'...`);
         verbose(`Copying ${oldPath} to ${newPath}`);
@@ -101,9 +136,7 @@ export function renameCmd(oldModId: string, newModId: string) {
         rmSync(oldPath, { force: true, recursive: true });
     }
 
-    // Update code
     getFilesRecursively(newPath).forEach((file) => {
-        // Binary files would get corrupted by a utf-8 read/replace/write cycle
         if (BINARY_FILE_EXTENSIONS.has(extname(file).toLowerCase())) {
             verbose(`Skipping binary file: ${file}`);
             return;
@@ -117,11 +150,13 @@ export function renameCmd(oldModId: string, newModId: string) {
         }
     });
 
-    // Update config
+    warnSubdirectoriesCarryingOldId(
+        collectSubdirectoriesCarryingOldId(newPath, oldModId),
+        oldModId,
+    );
+
     projectConfig.mods[newModId] = projectConfig.mods[oldModId];
     delete projectConfig.mods[oldModId];
-    // Keep the build state consistent: an excluded mod stays excluded
-    // under its new id.
     if (projectConfig.excludes.includes(oldModId)) {
         projectConfig.excludes = projectConfig.excludes.map((id) =>
             id === oldModId ? newModId : id,
@@ -130,7 +165,6 @@ export function renameCmd(oldModId: string, newModId: string) {
     updateProjectConfig(join(projectPath, 'project.json'), projectConfig);
     log(`- Mod '${oldModId}' updated to '${newModId}' in project.json!`);
 
-    // Update experimental package scripts
     updateExperimentalScripts('renameMod', projectPath, oldModId, newModId);
 }
 

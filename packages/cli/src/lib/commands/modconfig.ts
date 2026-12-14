@@ -1,6 +1,7 @@
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
 import { CliError } from '../errors';
+import { CliUsageError } from '../parser';
 import { info, log, verbose } from '../logger';
 import { projectDir, updateProjectConfig } from '../helper';
 import { validateProject, ValidationContext } from '@pzstudio/core';
@@ -25,7 +26,6 @@ addHelp(
     pack, tiledef, modInfo (build.modInfo: auto | skip | auto-if-missing).`,
 );
 
-/** Fields stored as string arrays (values split on commas). */
 const ARRAY_KEYS = new Set([
     'description',
     'poster',
@@ -37,7 +37,6 @@ const ARRAY_KEYS = new Set([
     'tiledef',
 ]);
 
-/** Fields stored as plain strings. modInfo maps to build.modInfo. */
 const STRING_KEYS = new Set([
     'name',
     'author',
@@ -53,13 +52,8 @@ const STRING_KEYS = new Set([
 const KNOWN_KEYS = new Set([...ARRAY_KEYS, ...STRING_KEYS]);
 const MODINFO_VALUES = new Set(['auto', 'skip', 'auto-if-missing']);
 
-/** Fields required by the project.json schema — unset would break validation. */
 const REQUIRED_KEYS = new Set(['name', 'description']);
 
-/**
- * Reads project.json raw (no defaults applied) so an edit only touches the
- * fields it actually changes instead of materializing defaults for every mod.
- */
 function readRawProjectConfig(): { path: string; config: IProjectConfig } {
     const path = join(projectDir(), 'project.json');
     if (!existsSync(path)) {
@@ -77,7 +71,6 @@ function readRawProjectConfig(): { path: string; config: IProjectConfig } {
     return { path, config: config as IProjectConfig };
 }
 
-/** Throws when the project.json is structurally invalid after an edit. */
 function assertValidConfig(config: IProjectConfig): void {
     const context = new ValidationContext('project.json');
     validateProject(config, context);
@@ -100,7 +93,6 @@ function getModOrThrow(config: IProjectConfig, modId: string): IModConfig {
     return mod;
 }
 
-/** Resolves the mod's build state: excluded > dev only > included. */
 export function modBuildState(
     config: IProjectConfig,
     modId: string,
@@ -151,7 +143,6 @@ function applyExclude(config: IProjectConfig, modId: string): boolean {
         return false;
     }
     config.excludes = [...(config.excludes ?? []), modId];
-    // Excluded wins over dev-only: keep the state invariant.
     const mod = config.mods[modId];
     if (mod.build?.devOnly !== undefined) {
         delete mod.build.devOnly;
@@ -172,25 +163,21 @@ function applyDevOnly(config: IProjectConfig, modId: string): boolean {
     return true;
 }
 
-/**
- * Applies `set`: coerces the raw value to the field's shape and returns the
- * previous value (undefined when the field was absent).
- */
 function applySet(
     mod: IModConfig,
     key: string,
     rawValue: string,
 ): string | string[] | undefined {
     if (!KNOWN_KEYS.has(key)) {
-        throw new Error(
-            `Unknown mod config key '${key}'. Known keys: ${[...KNOWN_KEYS].join(', ')}`,
+        throw new CliUsageError(
+            `Unknown mod config key '${key}' (expected one of: ${[...KNOWN_KEYS].join(', ')}).`,
         );
     }
 
     if (key === 'modInfo') {
         if (!MODINFO_VALUES.has(rawValue)) {
-            throw new Error(
-                `Invalid modInfo value '${rawValue}'. Expected one of: ${[...MODINFO_VALUES].join(', ')}`,
+            throw new CliUsageError(
+                `Invalid modInfo value '${rawValue}' (expected one of: ${[...MODINFO_VALUES].join(', ')}).`,
             );
         }
         if (!mod.build) {
@@ -221,8 +208,8 @@ function applyUnset(
     key: string,
 ): string | string[] | undefined {
     if (!KNOWN_KEYS.has(key)) {
-        throw new Error(
-            `Unknown mod config key '${key}'. Known keys: ${[...KNOWN_KEYS].join(', ')}`,
+        throw new CliUsageError(
+            `Unknown mod config key '${key}' (expected one of: ${[...KNOWN_KEYS].join(', ')}).`,
         );
     }
     if (REQUIRED_KEYS.has(key)) {
@@ -249,9 +236,6 @@ function formatValue(value: string | string[] | undefined): string {
     return Array.isArray(value) ? value.join(', ') : value;
 }
 
-/**
- * Handles the modconfig command.
- */
 export async function modconfigCmd(positionals: string[]) {
     const [modId, action = 'show', key, ...valueParts] = positionals;
 
@@ -264,7 +248,6 @@ export async function modconfigCmd(positionals: string[]) {
     const { path, config } = readRawProjectConfig();
     getModOrThrow(config, modId);
 
-    // 'show' returns above; every other branch assigns before reading.
     let changed: boolean;
     switch (action) {
         case 'show':
@@ -333,8 +316,8 @@ export async function modconfigCmd(positionals: string[]) {
             break;
         }
         default:
-            throw new Error(
-                `Unknown modconfig action '${action}'. Expected: include, devonly, exclude, set, unset (or no action to show).`,
+            throw new CliUsageError(
+                `Unknown modconfig action '${action}' (expected one of: show, include, devonly, exclude, set, unset).`,
             );
     }
 

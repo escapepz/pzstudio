@@ -4,18 +4,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 
-// ── vscode mock ─────────────────────────────────────────────────────────────
-
-type MockUri = { path: string; joinPath?: unknown };
+type MockUri = {
+    path: string;
+    joinPath?: unknown;
+    toString(): string;
+};
 
 const vscodeMock = vi.hoisted(() => {
-    const makeUri = (parts: string[]): MockUri => {
-        const uri: MockUri = {
-            path: '/' + parts.join('/'),
-            joinPath: undefined,
-        };
-        return uri;
-    };
+    class MockUriImpl {
+        path: string;
+        joinPath: unknown = undefined;
+        constructor(parts: string[]) {
+            this.path = '/' + parts.join('/');
+        }
+        toString(): string {
+            return this.path;
+        }
+    }
+    const makeUri = (parts: string[]): MockUri => new MockUriImpl(parts);
     return {
         Uri: {
             joinPath: (base: MockUri, ...rest: string[]): MockUri => {
@@ -24,6 +30,8 @@ const vscodeMock = vi.hoisted(() => {
             },
             file: (path: string): MockUri =>
                 makeUri(path.split('/').filter(Boolean)),
+            parse: (uri: string): MockUri =>
+                makeUri(uri.split('/').filter(Boolean)),
         },
         FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
         TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -42,12 +50,28 @@ const vscodeMock = vi.hoisted(() => {
             }
         },
         EventEmitter: class {
-            event = vi.fn();
-            fire = vi.fn();
-            dispose = vi.fn();
+            listeners: Array<(value: unknown) => unknown> = [];
+            event = (listener: (value: unknown) => unknown) => {
+                this.listeners.push(listener);
+                return {
+                    dispose: () => {
+                        const index = this.listeners.indexOf(listener);
+                        if (index >= 0) {
+                            this.listeners.splice(index, 1);
+                        }
+                    },
+                };
+            };
+            fire = (value: unknown): void => {
+                for (const listener of [...this.listeners]) {
+                    listener(value);
+                }
+            };
+            dispose = vi.fn(() => {
+                this.listeners = [];
+            });
         },
         l10n: {
-            // Pass-through: assertions compare against the English keys.
             t: (message: string, ...args: (string | number)[]): string =>
                 args.reduce(
                     (acc, arg, i) => acc.replaceAll(`{${i}}`, String(arg)),
@@ -60,7 +84,6 @@ const vscodeMock = vi.hoisted(() => {
 
 vi.mock('vscode', () => ({ ...vscodeMock, default: vscodeMock }));
 
-// ── import after mock ────────────────────────────────────────────────────────
 import {
     naturalCompare,
     resolveModFolderIcon,
@@ -72,6 +95,12 @@ import {
     MOD_BRANCH_INFO_FILE,
     MOD_BRANCH_ICON_FILE,
 } from '../../packages/vscode-extension/src/providers/projectExplorer';
+import { registerDevSyncTreeBadge } from '../../packages/vscode-extension/src/extension';
+import {
+    DevSyncManager,
+    DevSyncStateService,
+} from '../../packages/vscode-extension/src/util/devSyncState';
+import type { DevSyncController } from '../../packages/vscode-extension/src/util/devsync';
 
 const asUri = (path: string) =>
     vscodeMock.Uri.joinPath(vscodeMock.Uri.joinPath({ path: '' }), path);
@@ -80,10 +109,6 @@ const FileType = vscodeMock.FileType;
 
 type Entry = [string, number];
 
-/**
- * Builds an in-memory listDir/stat pair from a tree like
- * { '42': { 'mod.info': 'file', 'icon.png': 'file' } }.
- */
 function makeFs(
     tree: Record<string, Record<string, 'file' | 'dir' | undefined>>,
 ) {
@@ -286,7 +311,6 @@ describe('constants and manifest', () => {
         fs.readFileSync(path.join(EXT_ROOT, 'package.nls.vi.json'), 'utf8'),
     );
 
-    /** Resolves a %key% NLS reference against the English table. */
     const nls = (value: string): string =>
         value.startsWith('%') && value.endsWith('%')
             ? (NLS_EN[value.slice(1, -1)] as string)
@@ -308,9 +332,6 @@ describe('constants and manifest', () => {
     });
 
     it('tree-rendered SVGs use explicit colors, not currentColor', () => {
-        // Tree rows and inline buttons render file icons as-is with no CSS
-        // color context, where currentColor resolves to black. Only the
-        // Activity Bar icon (theme-masked) may rely on currentColor.
         for (const svg of [
             PROJECT_FOLDER_ICON_LIGHT,
             PROJECT_FOLDER_ICON_DARK,
@@ -333,8 +354,6 @@ describe('constants and manifest', () => {
 
     it('displayName is PZ Studio 42 in every nls table (resolved through NLS)', () => {
         expect(nls(PKG.displayName)).toBe('PZ Studio 42');
-        // The display name is a brand string, not a translation: the
-        // marketplace listing name must stay identical across locales.
         const nlsFiles = fs
             .readdirSync(EXT_ROOT)
             .filter((f) => /^package\.nls(\..+)?\.json$/.test(f));
@@ -351,8 +370,6 @@ describe('constants and manifest', () => {
             PKG.contributes.configuration.properties['pzstudio.gameBuild'];
         expect(setting).toBeDefined();
         expect(setting.type).toBe('string');
-        // Empty default: the compatibility check stays off until the user
-        // explicitly provides a build.
         expect(setting.default).toBe('');
         expect(setting.scope).toBe('resource');
         expect(setting.description).toBe('%config.gameBuild.description%');
@@ -385,7 +402,6 @@ describe('constants and manifest', () => {
         const bundleFiles = fs
             .readdirSync(bundleDir)
             .filter((f) => /^bundle\.l10n(\..+)?\.json$/.test(f));
-        // 25 PZ game languages: unsuffixed en + 24 locale files.
         expect(bundleFiles.length).toBe(25);
 
         const enKeys = Object.keys(
@@ -487,9 +503,6 @@ describe('constants and manifest', () => {
     });
 
     it('keeps explorer-only commands out of the command palette', () => {
-        // The entries must live under menus.commandPalette: a top-level
-        // contributes.commandPalette key is silently ignored by VS Code
-        // (the f4122cf nesting bug every later edit preserved).
         const palette: Array<{ command: string; when?: string }> =
             PKG.contributes.menus.commandPalette;
         expect(
@@ -498,8 +511,6 @@ describe('constants and manifest', () => {
         ).toBe(true);
         expect(PKG.contributes.commandPalette).toBeUndefined();
 
-        // Tree/title-bar actions stay reachable from the explorer itself;
-        // they must not clutter the palette or keyboard-shortcut search.
         const hidden = [
             'pzstudio.modConfigure',
             'pzstudio.explorer.refresh',
@@ -517,8 +528,6 @@ describe('constants and manifest', () => {
             ).toBe(true);
         }
 
-        // The core workflow commands stay palette-visible (watch = the
-        // sync toggle, doctor = the diagnostics entry point).
         const visible = [
             'pzstudio.new',
             'pzstudio.newHere',
@@ -547,13 +556,6 @@ describe('constants and manifest', () => {
         }
     });
 
-    // UX-13: a mod declared in project.json but absent on disk renders as
-    // 'mod-missing'. The row must be clearly identifiable AND must not offer
-    // normal-mod actions (Configure/Generate/Rename/Delete) — its approved
-    // lean v1 remediation is Open project.json + Refresh, exactly the two
-    // commands the manifest exposes for it. These tests simulate the
-    // manifest's view/item/context when-clauses per contextValue, matching
-    // which menu entries VS Code would actually show.
     describe('missing-mod context menu (UX-13)', () => {
         const MENUS = PKG.contributes.menus['view/item/context'] as Array<{
             command: string;
@@ -561,17 +563,7 @@ describe('constants and manifest', () => {
             group?: string;
         }>;
 
-        /**
-         * Evaluator for the when-clause forms used in view/item/context:
-         * parens-joined OR groups, `&&`, and the atoms
-         * `view == pzstudio.projectExplorer`, `viewItem == <value>` and
-         * `viewItem =~ /regex/`. Unknown atoms (context keys the tree never
-         * publishes here) count as false so a future entry enabled by an
-         * unmatched key fails loudly in tests, not silently.
-         */
         function menuVisible(when: string, viewItem: string): boolean {
-            // Pull out `=~ /regex/` atoms first: their body may contain
-            // `|`, `&&` and other operator characters.
             const regexes: RegExp[] = [];
             const prepared = when.replace(
                 /viewItem\s*=~\s*\/([^/]*)\/[a-z]*/g,
@@ -593,7 +585,7 @@ describe('constants and manifest', () => {
                 }
                 if (tok === '(') {
                     const value = parseOr();
-                    take(); // ')'
+                    take();
                     return value;
                 }
                 if (tok.startsWith('@r')) {
@@ -605,18 +597,15 @@ describe('constants and manifest', () => {
                     const op = take();
                     const value = take() ?? '';
                     if (op !== '==') {
-                        // Unhandled comparison (never used in these menus).
                         return false;
                     }
                     return viewItem === value;
                 }
                 if (tok === 'view') {
-                    take(); // '=='
+                    take();
                     take(); // 'pzstudio.projectExplorer'
                     return true;
                 }
-                // Anything else (context keys, negations) is not part of the
-                // missing-mod surface — treat as not matching.
                 return false;
             };
             const parseAndGroup = (): boolean => {
@@ -661,9 +650,6 @@ describe('constants and manifest', () => {
         });
 
         it('does not leak a destructive or remove action onto missing rows', () => {
-            // The approved v1 remediation has no "Remove from Project": a
-            // delete on a missing folder is today's destructive `mod delete`
-            // flow, not an entry removal (Q4 is still open).
             for (const entry of MENUS) {
                 if (menuVisible(entry.when ?? '', 'mod-missing')) {
                     expect(entry.command).toMatch(
@@ -674,8 +660,6 @@ describe('constants and manifest', () => {
         });
 
         it('keeps the normal-mod actions on concrete-state rows', () => {
-            // State toggles stay per-state (the manifest's existing pairs);
-            // all four rows' edits/actions apply to every concrete state.
             const expected: Record<string, string[]> = {
                 'mod-included': [
                     'pzstudio.modIncluded',
@@ -729,7 +713,6 @@ describe('project diagnostics badge', () => {
         mods: {},
     });
 
-    /** Workspace with one root project discoverable by the scan. */
     function seedProjectNode() {
         vscodeMock.workspace.workspaceFolders = [
             { uri: asUri('ws'), name: 'ws' },
@@ -836,13 +819,6 @@ describe('project diagnostics badge', () => {
     });
 });
 
-// ── UX-07: bounded diagnostics cache ────────────────────────────────────────
-//
-// The explorer badge must not re-run the full doctor engine on every tree
-// render. These tests count actual diagnostics-source executions (never
-// getChildren calls) and use deterministic controllable promises — no
-// wall-clock sleeps prove coalescing or invalidation ordering.
-
 describe('project diagnostics cache (UX-07)', () => {
     interface Summary {
         errors: number;
@@ -896,11 +872,6 @@ describe('project diagnostics cache (UX-07)', () => {
         return { promise, resolve, reject };
     }
 
-    /**
-     * Deterministic microtask pump: runs pending continuations until the
-     * source has been invoked at least `minCalls` times. Proves ordering
-     * without timers or sleeps.
-     */
     async function untilCalled(
         fn: { mock: { calls: unknown[] } },
         minCalls = 1,
@@ -916,10 +887,6 @@ describe('project diagnostics cache (UX-07)', () => {
         }
     }
 
-    /**
-     * Multi-project workspace fixture: depth-1 projects under one root,
-     * with controllable project.json content, mtime stamps and discovery.
-     */
     function seedWorkspace() {
         const listed = new Set<string>();
         const contents = new Map<string, string>();
@@ -957,19 +924,16 @@ describe('project diagnostics cache (UX-07)', () => {
         );
 
         return {
-            /** Adds a project to discovery with project.json content + mtime. */
             addProject(dir: string, content: string, mtime = 1): void {
                 listed.add(dir);
                 contents.set(pjOf(dir), content);
                 stamps.set(pjOf(dir), { mtime, size: content.length });
             },
-            /** Removes the project from discovery and the filesystem. */
             removeProject(dir: string): void {
                 listed.delete(dir);
                 contents.delete(pjOf(dir));
                 stamps.delete(pjOf(dir));
             },
-            /** A meaningful change: new content under a newer mtime. */
             rewriteProject(dir: string, content: string, mtime: number): void {
                 contents.set(pjOf(dir), content);
                 stamps.set(pjOf(dir), { mtime, size: content.length });
@@ -1004,7 +968,6 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(source).toHaveBeenCalledTimes(1);
         expect(first[0].description).toBe('id 1 · Project A · ✗ 1 ⚠ 2');
 
-        // Presentation refresh: rebuild the rows, reuse the diagnostics.
         provider.refresh();
         const second = await provider.getChildren();
 
@@ -1031,12 +994,9 @@ describe('project diagnostics cache (UX-07)', () => {
         provider.refresh();
         const second = await provider.getChildren();
 
-        // 3 projects × 2 unchanged renders → still exactly 3 doctor runs.
         expect(source).toHaveBeenCalledTimes(3);
         expect(second).toEqual(first);
 
-        // Expanding project children mirrors the filesystem only — the
-        // diagnostics source must stay cold there too.
         await provider.getChildren(second[0]);
         expect(source).toHaveBeenCalledTimes(3);
     });
@@ -1062,14 +1022,12 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(first[0].description).toBe('id 1 · Project A');
         expect(first[1].description).toBe('id 2 · Project B · ⚠ 1');
 
-        // Only project A changes on disk (project.json rewritten).
         summaries.set('/ws/A', withIssues(2, 0, 'a missing mods'));
         seed.rewriteProject('A', PROJECT_A_V2, 2);
 
         provider.refresh();
         const second = await provider.getChildren();
 
-        // Exactly one recompute: A again — never B.
         expect(
             source.mock.calls.map((c) => (c[0] as { path: string }).path),
         ).toEqual(['/ws/A', '/ws/B', '/ws/A']);
@@ -1091,7 +1049,6 @@ describe('project diagnostics cache (UX-07)', () => {
             await provider.getChildren();
             expect(source).toHaveBeenCalledTimes(1);
 
-            // The watcher/runner path: debounced presentation refresh.
             provider.requestRefresh();
             vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS);
 
@@ -1116,7 +1073,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const second = provider.getChildren();
         await untilCalled(source);
 
-        // Both renders are pending on the same project: one execution.
         expect(source).toHaveBeenCalledTimes(1);
 
         gate.resolve(withIssues(1, 0, 'shared finding'));
@@ -1142,13 +1098,11 @@ describe('project diagnostics cache (UX-07)', () => {
         const first = provider.getChildren();
         await untilCalled(source);
 
-        // The project changes while the doctor run is in flight.
         seed.rewriteProject('A', PROJECT_A_V2, 2);
         oldResult.resolve(withIssues(9, 9, 'stale pre-change finding'));
         const nodes1 = await first;
         expect(nodes1[0].description).toBe('id 1 · Project A · ✗ 9 ⚠ 9');
 
-        // The next render must recompute, not resurrect the stale result…
         const second = provider.getChildren();
         await untilCalled(source, 2);
         expect(source).toHaveBeenCalledTimes(2);
@@ -1156,7 +1110,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const nodes2 = await second;
         expect(nodes2[0].description).toBe('id 1 · Project A · ✗ 1');
 
-        // …and the fresh result then holds the cache (no more recomputes).
         provider.refresh();
         await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
@@ -1177,9 +1130,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const first = provider.getChildren();
         await untilCalled(source);
 
-        // The project changes while the first run is still in flight; the
-        // second render observes the newer fingerprint and joins the only
-        // in-flight execution (coalescing) instead of starting a second one.
         seed.rewriteProject('A', PROJECT_A_V2, 2);
         const second = provider.getChildren();
         for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -1189,8 +1139,6 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(source).toHaveBeenCalledTimes(1);
         expect(nodes2[0].description).toBe(nodes1[0].description);
 
-        // The joined (stale) result must not hold the cache for the newer
-        // project state: the next render recomputes fresh.
         const third = provider.getChildren();
         await untilCalled(source, 2);
         expect(source).toHaveBeenCalledTimes(2);
@@ -1211,19 +1159,16 @@ describe('project diagnostics cache (UX-07)', () => {
             source as never,
         );
 
-        // First render: the failure is decoration — the tree still renders.
         const failed = await provider.getChildren();
         expect(failed).toHaveLength(1);
         expect(failed[0].description).toBe('id 1 · Project A');
         expect(failed[0].tooltip).toBeUndefined();
         expect(source).toHaveBeenCalledTimes(1);
 
-        // A later render retries the run and recovers the badge.
         const recovered = await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
         expect(recovered[0].description).toBe('id 1 · Project A · ✗ 1');
 
-        // The recovered result is then cached as usual.
         provider.refresh();
         await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
@@ -1242,7 +1187,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const first = await provider.getChildren();
         expect(first[0].description).toBe('id 1 · Project A');
 
-        // The title-bar Refresh command: explicit diagnostic rescan.
         provider.refresh({ invalidateDiagnostics: true });
         const second = await provider.getChildren();
 
@@ -1267,15 +1211,12 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(source).toHaveBeenCalledTimes(1);
         expect(first[0].description).toBe('id 1 · Project A · ✗ 1');
 
-        // The project disappears (folder deleted / project.json removed).
         seed.removeProject('A');
         const gone = await provider.getChildren();
         expect(gone).toHaveLength(1);
         expect(gone[0].kind).toBe('placeholder');
         expect(source).toHaveBeenCalledTimes(1);
 
-        // Rediscovered with the SAME project.json state as before: the
-        // eviction — not the fingerprint — must force the fresh run.
         seed.addProject('A', PROJECT_A_V1, 1);
         const again = await provider.getChildren();
 
@@ -1307,10 +1248,6 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(after[0].description).toBe('id 1 · Project A · ✗ 2');
     });
 
-    /* UX-11: configuration the doctor consumes (pzstudio.gameBuild) is
-     * invisible to the project.json fingerprint — full invalidation must
-     * force a recompute and sever in-flight runs. */
-
     it('invalidation drops cached findings and recomputes for the fresh configuration', async () => {
         const seed = seedWorkspace();
         seed.addProject('A', PROJECT_A_V1);
@@ -1328,15 +1265,12 @@ describe('project diagnostics cache (UX-07)', () => {
         expect(source).toHaveBeenCalledTimes(1);
         expect(first[0].description).toBe('id 1 · Project A · ✗ 1');
 
-        // The configuration changes without ANY project.json touch — the
-        // fingerprint alone would reuse the cache forever.
         provider.invalidateDiagnostics();
         const second = await provider.getChildren();
 
         expect(source).toHaveBeenCalledTimes(2);
         expect(second[0].description).toBe('id 1 · Project A');
 
-        // The fresh result then holds the cache as usual.
         provider.refresh();
         await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
@@ -1357,16 +1291,11 @@ describe('project diagnostics cache (UX-07)', () => {
         const first = provider.getChildren();
         await untilCalled(source);
 
-        // The configuration changes while run 1 is still in flight.
         provider.invalidateDiagnostics();
         gate.resolve(withIssues(9, 9, 'pre-invalidation finding'));
         const nodes1 = await first;
-        // The already-begun render finishes with the value the run returned
-        // (same lifecycle as a mid-run project.json change)…
         expect(nodes1[0].description).toBe('id 1 · Project A · ✗ 9 ⚠ 9');
 
-        // …but it must not hold the cache: the next render recomputes and
-        // the new state renders instead of the stale findings.
         const second = provider.getChildren();
         await untilCalled(source, 2);
         expect(source).toHaveBeenCalledTimes(2);
@@ -1374,7 +1303,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const nodes2 = await second;
         expect(nodes2[0].description).toBe('id 1 · Project A');
 
-        // The fresh (post-change) result is then the one cached.
         provider.refresh();
         await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
@@ -1396,8 +1324,6 @@ describe('project diagnostics cache (UX-07)', () => {
         await untilCalled(source);
         provider.invalidateDiagnostics();
 
-        // A render after invalidation may not join the severed in-flight
-        // run as its current result — a NEW execution starts.
         const second = provider.getChildren();
         await untilCalled(source, 2);
         expect(source).toHaveBeenCalledTimes(2);
@@ -1406,12 +1332,10 @@ describe('project diagnostics cache (UX-07)', () => {
         const nodes1 = await first;
         expect(nodes1[0].description).toBe('id 1 · Project A · ✗ 9 ⚠ 9');
 
-        // The second render's result comes from the NEW run.
         freshRun.resolve(clean());
         const nodes2 = await second;
         expect(nodes2[0].description).toBe('id 1 · Project A');
 
-        // And its fresh state holds the cache.
         provider.refresh();
         await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
@@ -1432,8 +1356,6 @@ describe('project diagnostics cache (UX-07)', () => {
         const first = provider.getChildren();
         await untilCalled(source);
 
-        // The configuration changes; the render that observed it starts the
-        // fresh run and completes BEFORE the pre-change run resolves.
         provider.invalidateDiagnostics();
         const second = provider.getChildren();
         await untilCalled(source, 2);
@@ -1442,21 +1364,319 @@ describe('project diagnostics cache (UX-07)', () => {
         const freshNodes = await second;
         expect(freshNodes[0].description).toBe('id 1 · Project A');
 
-        // NOW the obsolete out-of-order result arrives — after the fresh
-        // run already populated the cache (the final rendered state).
         oldRun.resolve(withIssues(9, 9, 'obsolete compatibility badge'));
 
-        // Any render after that resolves keeps the fresh (generation-1)
-        // badge: the obsolete result was never written over it, so the
-        // Explorer's final state stays clean and the source stays cold.
         const finalNodes = await provider.getChildren();
         expect(source).toHaveBeenCalledTimes(2);
         expect(finalNodes).toEqual(freshNodes);
         expect(finalNodes[0].description).toBe('id 1 · Project A');
 
-        // The awaited-out first render settles harmlessly (handled tail;
-        // its late resolution decorated only that already-begun render).
         const oldNodes = await first;
         expect(oldNodes[0].description).toBe('id 1 · Project A · ✗ 9 ⚠ 9');
+    });
+});
+
+describe('ignore-filtered entries', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    function seedWorkspaceFs(
+        tree: Record<string, Record<string, unknown>>,
+        files: Record<string, string> = {},
+    ): void {
+        vscodeMock.workspace.fs.readDirectory = vi.fn(
+            async (dir: MockUri): Promise<Entry[]> => {
+                const segs = dir.path.split('/').filter(Boolean);
+                let node: unknown = tree;
+                for (const seg of segs) {
+                    node = (node as Record<string, unknown>)?.[seg];
+                }
+                if (!node || typeof node !== 'object') {
+                    throw new Error('ENOENT');
+                }
+                return Object.entries(node as Record<string, unknown>).map(
+                    ([name, value]): Entry => [
+                        name,
+                        value !== null && typeof value === 'object'
+                            ? FileType.Directory
+                            : FileType.File,
+                    ],
+                );
+            },
+        );
+        vscodeMock.workspace.fs.readFile = vi.fn(async (uri: MockUri) => {
+            const content = files[uri.path];
+            if (content === undefined) {
+                throw new Error('ENOENT');
+            }
+            return new TextEncoder().encode(content);
+        });
+    }
+
+    const directoryElement = (path: string) => ({
+        kind: 'directory' as const,
+        uri: asUri(path),
+        projectDir: asUri('proj'),
+        label: path.split('/').pop() ?? path,
+        collapsible: 0,
+    });
+
+    const projectElement = () => ({
+        kind: 'project' as const,
+        uri: asUri('proj'),
+        projectDir: asUri('proj'),
+        label: 'proj',
+        collapsible: 0,
+    });
+
+    it('hides files and directories matched by the listed folder rules', async () => {
+        seedWorkspaceFs(
+            {
+                proj: {
+                    media: {
+                        'keep.txt': 'x',
+                        'skip.txt': 'x',
+                        'skip-me': { 'inner.txt': 'x' },
+                        '.gitignore': 'x',
+                    },
+                    '.gitignore': 'x',
+                },
+            },
+            { '/proj/media/.gitignore': 'skip.txt\nskip-me\n' },
+        );
+        const provider = new ProjectExplorerProvider(asUri('ext'));
+
+        const children = await provider.getChildren(
+            directoryElement('proj/media'),
+        );
+
+        expect(children.map((c) => c.label)).toEqual(['keep.txt']);
+    });
+
+    it('ancestor rules with wildcards still hide nested entries', async () => {
+        seedWorkspaceFs(
+            {
+                proj: {
+                    media: { generated: { 'x.txt': 'x' }, 'keep.txt': 'x' },
+                    '.gitignore': 'x',
+                },
+            },
+            { '/proj/.gitignore': 'gen*\n' },
+        );
+        const provider = new ProjectExplorerProvider(asUri('ext'));
+
+        const children = await provider.getChildren(
+            directoryElement('proj/media'),
+        );
+
+        expect(children.map((c) => c.label)).toEqual(['keep.txt']);
+    });
+
+    it('keeps the mod.info rail and the dot-entry skip under match-everything rules', async () => {
+        seedWorkspaceFs(
+            {
+                proj: {
+                    media: {
+                        'mod.info': 'x',
+                        'icon.png': 'x',
+                        'notes.txt': 'x',
+                        '.gitignore': 'x',
+                        '.pzstudioignore': 'x',
+                    },
+                    '.gitignore': 'x',
+                },
+            },
+            { '/proj/media/.gitignore': '*\n.gitignore\n.pzstudioignore\n' },
+        );
+        const provider = new ProjectExplorerProvider(asUri('ext'));
+
+        const children = await provider.getChildren(
+            directoryElement('proj/media'),
+        );
+
+        expect(children.map((c) => c.label)).toEqual(['mod.info']);
+    });
+
+    it('hides matched entries at the project root and keeps a present-but-ignored mod off the missing list', async () => {
+        const projectJson = JSON.stringify({
+            workshop: { id: 1, title: 'T' },
+            mods: { 'good-mod': {}, 'secret-mod': {} },
+        });
+        seedWorkspaceFs(
+            {
+                proj: {
+                    'project.json': 'x',
+                    'good-mod': { '42': { 'mod.info': 'x' } },
+                    'secret-mod': { '42': { 'mod.info': 'x' } },
+                    '.gitignore': 'x',
+                },
+            },
+            {
+                '/proj/project.json': projectJson,
+                '/proj/.gitignore': 'secret-mod\n',
+            },
+        );
+        const provider = new ProjectExplorerProvider(asUri('ext'));
+
+        const children = await provider.getChildren(projectElement());
+
+        expect(children.map((c) => c.label)).toEqual([
+            'good-mod',
+            'project.json',
+        ]);
+        expect(children.every((c) => c.kind !== 'missing-mod')).toBe(true);
+    });
+
+    it('fails open when a rule read fails (every child shown)', async () => {
+        seedWorkspaceFs({
+            proj: { media: { 'a.txt': 'x', 'b.txt': 'x' } },
+        });
+        const listing = vscodeMock.workspace.fs.readDirectory;
+        let calls = 0;
+        vscodeMock.workspace.fs.readDirectory = vi.fn(
+            async (dir: MockUri): Promise<Entry[]> => {
+                calls += 1;
+                if (calls > 1) {
+                    throw new Error('rule read boom');
+                }
+                return listing(dir);
+            },
+        );
+        const provider = new ProjectExplorerProvider(asUri('ext'));
+
+        const children = await provider.getChildren(
+            directoryElement('proj/media'),
+        );
+
+        expect(children.map((c) => c.label)).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('fails open when the rule filesystem adapter itself throws', async () => {
+        seedWorkspaceFs({
+            proj: { media: { 'a.txt': 'x', 'b.txt': 'x' } },
+        });
+        const originalParse = vscodeMock.Uri.parse;
+        vscodeMock.Uri.parse = (): MockUri => {
+            throw new Error('adapter boom');
+        };
+        try {
+            const provider = new ProjectExplorerProvider(asUri('ext'));
+
+            const children = await provider.getChildren(
+                directoryElement('proj/media'),
+            );
+
+            expect(children.map((c) => c.label)).toEqual(['a.txt', 'b.txt']);
+        } finally {
+            vscodeMock.Uri.parse = originalParse;
+        }
+    });
+});
+
+describe('DevSync explorer badge (UX-15)', () => {
+    interface BadgeTreeView {
+        badge: { value: number; tooltip: string } | undefined;
+    }
+
+    function makeManager(
+        startImpl: () => Promise<void> = async () => {},
+        stopImpl: () => Promise<void> = async () => {},
+    ): DevSyncManager {
+        const controller = {
+            start: vi.fn(startImpl),
+            stop: vi.fn(stopImpl),
+            dispose: vi.fn(async () => {}),
+        } as unknown as DevSyncController;
+        return new DevSyncManager(controller, new DevSyncStateService());
+    }
+
+    function makeTreeView(): BadgeTreeView & vscode.TreeView<never> {
+        return { badge: undefined } as never;
+    }
+
+    it('renders the initial idle state with no badge', () => {
+        const manager = makeManager();
+        const treeView = makeTreeView();
+        const badge = registerDevSyncTreeBadge(manager, treeView);
+
+        expect(treeView.badge).toBeUndefined();
+
+        badge.dispose();
+        return manager.dispose();
+    });
+
+    it('shows the badge mid-flight (starting → syncing → stopping) and clears it on idle', async () => {
+        let releaseStart!: () => void;
+        const startGate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        let releaseStop!: () => void;
+        const stopGate = new Promise<void>((resolve) => {
+            releaseStop = resolve;
+        });
+        const manager = makeManager(
+            () => startGate,
+            () => stopGate,
+        );
+        const treeView = makeTreeView();
+        const badge = registerDevSyncTreeBadge(manager, treeView);
+
+        const starting = manager.start('/ws/proj');
+        expect(manager.state.phase).toBe('starting');
+        expect(treeView.badge).toBeDefined();
+        expect(treeView.badge?.value).toBe(1);
+        expect(treeView.badge?.tooltip).toContain('is starting');
+        expect(treeView.badge?.tooltip).toContain("'proj'");
+
+        releaseStart();
+        await starting;
+        expect(manager.state.phase).toBe('syncing');
+        expect(treeView.badge?.tooltip).toBe(
+            "PZStudio: development sync running for 'proj'.",
+        );
+
+        const stopping = manager.stop();
+        expect(manager.state.phase).toBe('stopping');
+        expect(treeView.badge).toBeDefined();
+        expect(treeView.badge?.tooltip).toContain('is stopping');
+
+        releaseStop();
+        await stopping;
+        expect(manager.state.phase).toBe('idle');
+        expect(treeView.badge).toBeUndefined();
+
+        badge.dispose();
+        await manager.dispose();
+    });
+
+    it('stays cleared on the idle-with-lastError state a failed run lands in', async () => {
+        const manager = makeManager(async () => {
+            throw new Error('boom');
+        });
+        const treeView = makeTreeView();
+        const badge = registerDevSyncTreeBadge(manager, treeView);
+
+        await expect(manager.start('/ws/proj')).rejects.toThrow('boom');
+
+        expect(manager.state.phase).toBe('idle');
+        expect(manager.state.lastError).toBe('boom');
+        expect(treeView.badge).toBeUndefined();
+
+        badge.dispose();
+        await manager.dispose();
+    });
+
+    it('dispose detaches the subscription: later transitions stop repainting', async () => {
+        const manager = makeManager();
+        const treeView = makeTreeView();
+        const badge = registerDevSyncTreeBadge(manager, treeView);
+        badge.dispose();
+
+        await manager.start('/ws/proj');
+
+        expect(manager.state.phase).toBe('syncing');
+        expect(treeView.badge).toBeUndefined();
+        await manager.dispose();
     });
 });

@@ -116,7 +116,6 @@ export type CopySlotState =
     | 'UNOWNED_TARGET'
     | 'COPY_SLOT'
     | 'HAND_MADE_DIR'
-    /** Race-swap: the cascade re-lstat saw a real dir appear mid-inspection. */
     | 'CONFLICT_REAL_DIR'
     | 'NOT_DIRECTORY';
 
@@ -213,7 +212,6 @@ export async function buildSlotManifest(
     return manifest;
 }
 
-/** Does a parsed copy marker prove this identity's ownership of the slot? */
 function copyMarkerMatches(
     parsed: unknown,
     identity: CopySlotIdentity,
@@ -248,9 +246,6 @@ export async function inspectMaterializeSlot(
     try {
         entry = await fs.lstat(W);
     } catch (e) {
-        // ENOENT: nothing occupies the slot. ENOTDIR: a path component en
-        // route is a file (posix errno; win32 reports ENOENT here), so no
-        // slot can ever exist there either.
         if (errnoOf(e) === 'ENOENT' || errnoOf(e) === 'ENOTDIR') {
             return { state: 'ABSENT' };
         }
@@ -258,10 +253,6 @@ export async function inspectMaterializeSlot(
     }
 
     if (entry.isSymbolicLink()) {
-        // Delegate the full link cascade — target, identity, ownership.
-        // (A cascade re-lstat losing the race with a delete reports
-        // ATTACHABLE — from this caller's view the slot is simply absent
-        // again.)
         const link = await inspectWorkshopLink(fs, W, pathResolve(D), {
             platform: opts.platform,
             readMarker: opts.readMarker,
@@ -282,9 +273,6 @@ export async function inspectMaterializeSlot(
         if (copyMarkerMatches(parsed, opts.copyIdentity)) {
             return { state: 'COPY_SLOT' };
         }
-        // An EMPTY real dir is adoptable (the attachment table's
-        // auto-replace parity): reconcile re-verifies emptiness behind its
-        // own gate before writing anything.
         const contents = await fs.readdir(W);
         if (contents.length === 0) {
             return { state: 'COPY_SLOT' };
@@ -301,7 +289,6 @@ export async function inspectMaterializeSlot(
     };
 }
 
-/** Thrown by the tree walks on gate violations; surfaced, never fatal. */
 class CopyGateError extends Error {
     constructor(
         readonly code: string,
@@ -316,11 +303,6 @@ function joinUnder(platform: LinkPlatform, dir: string, name: string): string {
     return pathImpl.join(dir, name);
 }
 
-/**
- * Gate step 3: every entry in the slot tree must be a real file or
- * directory — one link anywhere inside means a prune could follow it
- * outside the deployment root, so the whole slot refuses.
- */
 async function assertNoLinksInside(
     copyFs: CopyFs,
     platform: LinkPlatform,
@@ -347,9 +329,10 @@ async function assertNoLinksInside(
 export interface ReconcileCopySlotOptions extends InspectMaterializeSlotOptions {
     /**
      * Writes/refreshes the copy marker at the slot (the host's core-backed
-     * writer). Called once BEFORE the pass and once AFTER it — an
-     * interrupted copy leaves an owned slot the next run self-heals.
-     * Only the AFTER call carries the slot manifest.
+     * writer). Called to SEED a fresh slot right after its mkdir, once
+     * BEFORE the pass and once AFTER it — an interrupted copy leaves an
+     * owned slot the next run self-heals. Only the AFTER call carries the
+     * slot manifest.
      */
     writeCopyMarker?: (
         slotDir: string,
@@ -370,16 +353,22 @@ export type ReconcileResult = {
     state: CopySlotState | 'RECONCILE_FAILED' | 'UNLINK_FAILED';
     filesCopied?: number;
     filesPruned?: number;
+    /**
+     * The FULL path of every pruned leaf file (d03-B5): a prune deletes
+     * slot content the user may have placed there by hand — the count alone
+     * was too easy to miss, so the caller warns per file. Undefined on
+     * failed passes (nothing pruned behind a refusal).
+     */
+    prunedPaths?: string[];
     detail?: string;
 };
 
-/** Recursively removes one slot entry bottom-up; refuses links on sight.
- * Returns the number of leaf files deleted (directories are structure). */
 async function removeSlotEntry(
     copyFs: CopyFs,
     platform: LinkPlatform,
     dir: string,
     entry: CopyDirEntry,
+    prunedPaths: string[],
 ): Promise<number> {
     const path = joinUnder(platform, dir, entry.name);
     if (entry.isSymbolicLink()) {
@@ -392,17 +381,22 @@ async function removeSlotEntry(
         let pruned = 0;
         const children = await copyFs.readdirEntries(path);
         for (const child of children) {
-            pruned += await removeSlotEntry(copyFs, platform, path, child);
+            pruned += await removeSlotEntry(
+                copyFs,
+                platform,
+                path,
+                child,
+                prunedPaths,
+            );
         }
         await copyFs.rmdir(path);
         return pruned;
     }
     await copyFs.unlink(path);
+    prunedPaths.push(path);
     return 1;
 }
 
-/** Copies one dist entry (file or tree) into the slot, preserving mtimes.
- * Returns the number of leaf files written. */
 async function copyEntry(
     copyFs: CopyFs,
     platform: LinkPlatform,
@@ -413,8 +407,6 @@ async function copyEntry(
     const from = joinUnder(platform, distDir, entry.name);
     const to = joinUnder(platform, slotDir, entry.name);
     if (entry.isSymbolicLink()) {
-        // Model B keeps dist link-free (alias-route guard); a link here is
-        // a build-side violation — fail closed rather than deref it.
         throw new CopyGateError(
             ERR_COPY_SLOT_LINK_INSIDE,
             `${ERR_COPY_SLOT_LINK_INSIDE}: refusing to copy link entry ${from} (dist must be link-free)`,
@@ -442,24 +434,43 @@ async function copyEntry(
     return 1;
 }
 
-/** One reconciliation pass over one directory pair (mutual recursion). */
 async function syncTree(
     copyFs: CopyFs,
     platform: LinkPlatform,
     distDir: string,
     slotDir: string,
-    tally: { filesCopied: number; filesPruned: number },
+    tally: {
+        filesCopied: number;
+        filesPruned: number;
+        prunedPaths: string[];
+    },
 ): Promise<void> {
     const distEntries = await copyFs.readdirEntries(distDir);
     const slotEntries = await copyFs.readdirEntries(slotDir);
-    const slotByName = new Map(
-        slotEntries.map((entry) => [entry.name, entry] as const),
-    );
+    const distNames = new Set(distEntries.map((entry) => entry.name));
+    // Prune slot-only entries BEFORE any copy: on a case-insensitive host
+    // a case-only rename leaves the old-cased name as a slot-only twin of
+    // a dist entry — copying first would write through that twin and then
+    // prune the just-copied content along with it.
+    const slotByName = new Map<string, CopyDirEntry>();
+    for (const slotEntry of slotEntries) {
+        if (
+            !distNames.has(slotEntry.name) &&
+            slotEntry.name !== COPY_MARKER_FILENAME
+        ) {
+            tally.filesPruned += await removeSlotEntry(
+                copyFs,
+                platform,
+                slotDir,
+                slotEntry,
+                tally.prunedPaths,
+            );
+            continue;
+        }
+        slotByName.set(slotEntry.name, slotEntry);
+    }
 
     for (const distEntry of distEntries) {
-        // The copy marker is the slot's own ownership trace — the host's
-        // writer places it before/after the pass; a sync pass neither
-        // copies nor prunes it.
         if (distEntry.name === COPY_MARKER_FILENAME) {
             continue;
         }
@@ -472,14 +483,13 @@ async function syncTree(
             !slotEntry.isSymbolicLink();
         if (distEntry.isDirectory()) {
             if (!slotIsRealDir) {
-                // Missing at the slot, or a file/link occupies the name —
-                // remove whatever is there and copy the tree fresh.
                 if (slotEntry) {
                     tally.filesPruned += await removeSlotEntry(
                         copyFs,
                         platform,
                         slotDir,
                         slotEntry,
+                        tally.prunedPaths,
                     );
                 }
                 tally.filesCopied += await copyEntry(
@@ -494,8 +504,6 @@ async function syncTree(
             await syncTree(copyFs, platform, from, to, tally);
             continue;
         }
-        // dist file: copy when missing, mistyped, or changed (size, or
-        // mtime beyond the 1 ms Date-projection tolerance).
         if (!slotEntry || slotIsRealDir || slotEntry.isSymbolicLink()) {
             if (slotEntry) {
                 tally.filesPruned += await removeSlotEntry(
@@ -503,6 +511,7 @@ async function syncTree(
                     platform,
                     slotDir,
                     slotEntry,
+                    tally.prunedPaths,
                 );
             }
             tally.filesCopied += await copyEntry(
@@ -529,21 +538,6 @@ async function syncTree(
             );
         }
     }
-
-    const distNames = new Set(distEntries.map((entry) => entry.name));
-    for (const slotEntry of slotEntries) {
-        if (
-            !distNames.has(slotEntry.name) &&
-            slotEntry.name !== COPY_MARKER_FILENAME
-        ) {
-            tally.filesPruned += await removeSlotEntry(
-                copyFs,
-                platform,
-                slotDir,
-                slotEntry,
-            );
-        }
-    }
 }
 
 /**
@@ -567,6 +561,19 @@ export async function reconcileCopySlot(
             if (errnoOf(e) === 'ENOENT') {
                 await copyFs.mkdir(W);
                 entry = await copyFs.lstat(W);
+                // Seed the marker before anything can land in the fresh
+                // slot: an aborted pass must never leave a non-empty
+                // un-marked directory — the gate would refuse it as
+                // hand-made on every later build. Only when the gate could
+                // accept the seeded slot (the same reader + identity the
+                // refuse-gate requires) is the seed written.
+                if (
+                    opts.writeCopyMarker &&
+                    opts.readCopyMarker &&
+                    opts.copyIdentity
+                ) {
+                    await opts.writeCopyMarker(W);
+                }
             } else {
                 throw e;
             }
@@ -579,7 +586,6 @@ export async function reconcileCopySlot(
             };
         }
 
-        // Gate steps 2-4 on a non-empty slot; an empty slot is adopted.
         const existing = await copyFs.readdirEntries(W);
         if (existing.length > 0) {
             if (!opts.readCopyMarker || !opts.copyIdentity) {
@@ -603,7 +609,11 @@ export async function reconcileCopySlot(
         if (opts.writeCopyMarker) {
             await opts.writeCopyMarker(W);
         }
-        const tally = { filesCopied: 0, filesPruned: 0 };
+        const tally = {
+            filesCopied: 0,
+            filesPruned: 0,
+            prunedPaths: [] as string[],
+        };
         await syncTree(copyFs, opts.platform, D, W, tally);
         if (opts.writeCopyMarker) {
             await opts.writeCopyMarker(
@@ -618,7 +628,7 @@ export async function reconcileCopySlot(
         }
         return {
             ok: false,
-            state: 'COPY_SLOT',
+            state: 'RECONCILE_FAILED',
             detail: describeFailure('reconcile', `${D} -> ${W}`, e),
         };
     }
@@ -652,17 +662,6 @@ export async function materializeCopySlot(
         case 'OK_LINK':
         case 'DANGLING_LINK':
         case 'UNOWNED_TARGET': {
-            // Owner hard rule: unlink the junction FIRST — link-only
-            // removal (O(1) reparse-point deletion, dist untouched) —
-            // then reconcile into the vacated slot. Copying through the
-            // link is forbidden: it would write into dist from the
-            // deployment side. UNOWNED_TARGET joins the unlinkable rows:
-            // the link already resolves to D (cascade stages 2-3 proved
-            // it), unlinking a link destroys no data, and refusing here
-            // would strand the deployment on a missing dist marker.
-            // FOREIGN_LINK (points elsewhere) and IDENTITY_MISMATCH stay
-            // refused — recovery is the caller's flag surface
-            // (`--backup-existing-workshop`, `--relink`).
             try {
                 await realFs.unlink(W);
             } catch (e) {
@@ -687,8 +686,6 @@ export async function materializeCopySlot(
                 detail: inspection.detail,
             };
         default:
-            // FOREIGN_LINK / IDENTITY_MISMATCH / UNOWNED_TARGET: the link
-            // cascade's refusals carry their own codes — surface, don't fix.
             return {
                 ok: false,
                 state: inspection.state,
@@ -697,14 +694,10 @@ export async function materializeCopySlot(
     }
 }
 
-// ---------------------------------------------------------------------------
-// COPY_SLOT -> junction toggle (Batch B): drift-gated auto-replace
-// ---------------------------------------------------------------------------
-
 export type RemoveCleanResult = {
     ok: boolean;
     state:
-        | 'COPY_SLOT_REPLACED' // proven clean, slot deleted (W now absent)
+        | 'COPY_SLOT_REPLACED'
         | 'COPY_SLOT_DRIFT' // hand-edit / extra file / no manifest — refuse
         | 'RECONCILE_FAILED' // fs error, race, planted link — refuse
         | 'HAND_MADE_DIR' // marker absent/mismatched at toggle time
@@ -715,12 +708,6 @@ export type RemoveCleanResult = {
 const NO_SLOT_MANIFEST_DETAIL =
     'no slot manifest — pre-manifest marker; run a copy-mode build to upgrade it';
 
-/**
- * Strictly validates the marker's optional `files` field: a non-array
- * object whose every value is a `[number, number]` tuple. Anything else
- * (absent, arrays, strings, partial tuples) yields undefined — the toggle
- * then refuses rather than trusting an unproven cleanliness claim.
- */
 function readSlotManifest(parsed: unknown): SlotManifest | undefined {
     if (
         parsed === null ||
@@ -747,7 +734,6 @@ function readSlotManifest(parsed: unknown): SlotManifest | undefined {
     return manifest;
 }
 
-/** Joins an item-relative POSIX key under a root with the host separator. */
 function joinRelative(
     platform: LinkPlatform,
     root: string,
@@ -757,14 +743,6 @@ function joinRelative(
     return pathImpl.join(root, ...rel.split('/'));
 }
 
-/**
- * One current slot file against the manifest: the fast path is the same
- * size + mtime (1 ms Date tolerance) check `syncTree` uses. A manifest
- * mismatch falls to tier (iii) — dist's counterpart, size-matched and
- * byte-compared. dist is consulted ONLY here (materialize runs after the
- * build rewrote dist, so comparing against it wholesale would false-drift).
- * Any read error means unproven ⇒ not clean.
- */
 async function slotFileIsProvenClean(
     copyFs: CopyFs,
     platform: LinkPlatform,
@@ -797,12 +775,6 @@ async function slotFileIsProvenClean(
     }
 }
 
-/**
- * Tier (i): every CURRENT file must either match the manifest (ii) or,
- * byte-identical to dist (iii). A manifest file MISSING from the slot is
- * clean by decision — a deletion adds no unique content (its source is
- * dist). Returns the first unproven relative path.
- */
 async function firstDriftingPath(
     copyFs: CopyFs,
     platform: LinkPlatform,
@@ -826,12 +798,6 @@ async function firstDriftingPath(
     return undefined;
 }
 
-/**
- * Recursive delete inside the gated slot. Every entry is re-`lstat`ed
- * immediately before acting (TOCTOU guard): links and files are unlinked —
- * never followed — and only a real directory recurses. The caller rmdirs
- * the slot root after this returns.
- */
 async function removeSlotTree(
     copyFs: CopyFs,
     platform: LinkPlatform,
@@ -890,10 +856,6 @@ export async function removeCleanCopySlot(
                 detail: `${ERR_COPY_SLOT_NOT_DIRECTORY}: ${W} is no longer a real directory (the toggle only replaces a copy slot)`,
             };
         }
-        // Parity with the link attachment table: an EMPTY real dir is
-        // auto-replaced by attach. It holds no content, so deleting it
-        // loses nothing — rmdir is still the TOCTOU guard (a dir that
-        // gained entries since readdir fails ENOTEMPTY).
         const existing = await copyFs.readdirEntries(W);
         if (existing.length === 0) {
             await copyFs.rmdir(W);
@@ -922,7 +884,6 @@ export async function removeCleanCopySlot(
                 detail: NO_SLOT_MANIFEST_DETAIL,
             };
         }
-        // Gate step 3 — the same link scan the reconcile pass runs.
         await assertNoLinksInside(copyFs, opts.platform, W);
         const drift = await firstDriftingPath(
             copyFs,

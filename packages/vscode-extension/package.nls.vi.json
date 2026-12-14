@@ -24,7 +24,7 @@
     "config.build.target.enumDescriptions.production": "Build output workshop main (--production)",
     "config.build.target.enumDescriptions.development": "Build output workshop dev_branch (--development)",
     "config.build.target.enumDescriptions.both": "Build cả output workshop main và dev_branch (--both).",
-    "config.confirmBeforeRun.description": "Hỏi xác nhận trước khi chạy Build hoặc Clean (tránh bấm nhầm khi game đang debug output).",
+    "config.confirmBeforeRun.description": "Hỏi xác nhận trước khi chạy Build, Clean, Xóa hoặc Đổi tên (tránh bấm nhầm khi game đang debug output).",
     "config.language.description": "Ngôn ngữ hiển thị cho giao diện PZ Studio (cây explorer, hộp thoại nhập và thông báo). 'auto' theo ngôn ngữ hiển thị của VS Code. Tiêu đề lệnh và mô tả cài đặt do VS Code tự hiển thị luôn theo ngôn ngữ hiển thị của VS Code.",
     "command.new.title": "PZStudio: Project mới",
     "command.add.title": "PZStudio: Thêm Mod",
@@ -47,5 +47,6 @@
     "config.newProject.defaultLocation.description": "Folder mặc định ưu tiên cho project mới. Picker của New Project sẽ mở tại đây; nếu bỏ qua picker thì việc tạo project sẽ bị huỷ bỏ mà không chọn folder thay thế.",
     "command.watch.title": "PZStudio: Bật/tắt đồng bộ phát triển",
     "command.doctor.title": "PZStudio: Chạy chẩn đoán",
+    "command.analyzeGameLog.title": "PZ Studio: Phân tích nhật ký trò chơi",
     "command.openProjectJson.title": "PZStudio: Mở project.json"
 }

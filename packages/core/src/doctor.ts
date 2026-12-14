@@ -83,6 +83,18 @@ export interface DoctorInput {
         outDir?: string;
         /** Symlink mode only: the target is a UNC/network volume. */
         targetNonLocal?: boolean;
+        /**
+         * Set iff the host's boundary gate refused the deployment target
+         * (project root itself, or strictly inside the dist root): renders
+         * as a DEPLOY_ROOT_INVALID error finding instead of OUTDIR_UNSET.
+         */
+        refused?: string;
+        /**
+         * Set iff the deployment target aliases the canonical dist root:
+         * renders as an OUTDIR_ALIAS_DIST info — the healthy dist-model
+         * shape, never a warning or error.
+         */
+        aliasDistRoot?: boolean;
     };
 }
 
@@ -149,7 +161,6 @@ function lastName(uri: string): string {
     return slash === -1 ? uri : uri.substring(slash + 1);
 }
 
-/** Normalizes a URI/path for containment comparisons (separator, case, edges). */
 function normalizedPath(uri: string): string {
     return uri.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
@@ -334,15 +345,6 @@ async function outputDirDiagnostics(
     return diagnostics;
 }
 
-/**
- * `backupPathFor` (linkManager) renames a conflicting real folder to a
- * SIBLING whose name is `<Item>.backup-<ISO>` — inside the deployment
- * root. The game scans that folder, so a backup carrying a mod.info
- * registers as a duplicate mod. Warn only: pzstudio never deletes backups
- * (delayed silent data loss, owner decision) — the owner moves them out by
- * hand. A debris check must never fail the doctor, so every fs error
- * degrades to "no diagnostics".
- */
 async function backupDebrisDiagnostics(
     fs: ProjectFileSystem,
     input: DoctorInput,
@@ -386,11 +388,6 @@ async function templateDiagnostics(
     ];
 }
 
-/**
- * A Build 42 branch is a direct subfolder of the mod folder that contains a
- * media/ directory — the same rule resolveModInfoTargets applies.
- * Throws when the mod folder itself cannot be listed.
- */
 async function listBranchFolders(
     fs: ProjectFileSystem,
     modDirUri: string,
@@ -610,9 +607,6 @@ export async function runDoctor(
         input,
     );
 
-    // Outside a project the report is just that one fact — environment and
-    // filesystem notes would only bury the "you are in the wrong directory"
-    // message the user needs.
     if (!project && projectModule.some((d) => d.code === 'project.missing')) {
         return { projectDir: input.projectDir, diagnostics: projectModule };
     }
@@ -694,8 +688,6 @@ export function workshopLinkDiagnostics(
                     hint: steamcmdHint,
                 };
             case 'COPY_SLOT':
-                // A healthy engine-owned copy slot: reconciled on every
-                // build; drift heals with the next one.
                 return {
                     ...base,
                     severity: 'info',
@@ -754,16 +746,33 @@ export function workshopLinkDiagnostics(
     });
 }
 
-/**
- * Renders the materialize decision: an unset target is a legitimate pure
- * build state (CI/headless) — one INFO diagnostic, never a warning
- * (dist-always amendment §9). The MIGRATE_TO_DIST_MODEL diagnostic of the
- * 2026-11-11 design is gone: there is no legacy mode left to migrate.
- */
 function materializationDiagnostics(
     materialization: DoctorInput['materialization'],
 ): Diagnostic[] {
     if (!materialization) return [];
+    if (materialization.aliasDistRoot) {
+        return [
+            {
+                module: 'workshop-link',
+                code: 'OUTDIR_ALIAS_DIST',
+                severity: 'info',
+                message:
+                    'Deployment disabled — outdir equals the canonical dist/ root; builds write dist only, there is nothing to deploy.',
+                hint: 'Point project.json "outdir" at ~/Zomboid/Workshop (the pzstudio new default) to expose built items to the game.',
+            },
+        ];
+    }
+    if (materialization.refused) {
+        return [
+            {
+                module: 'workshop-link',
+                code: 'DEPLOY_ROOT_INVALID',
+                severity: 'error',
+                message: materialization.refused,
+                hint: 'Set project.json "outdir" to a dedicated directory outside the project (pzstudio new writes "~/Zomboid/Workshop").',
+            },
+        ];
+    }
     if (materialization.action === 'skip') {
         return [
             {

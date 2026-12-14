@@ -56,27 +56,42 @@ describe('CLI-GATE: real binary contract suite', () => {
         await workspace.cleanup();
     });
 
-    describe('pure invocations mutate nothing', () => {
-        it('--version prints the version and creates no config', async () => {
+    describe('pure invocations scaffold only the config', () => {
+        it('--version prints the version and scaffolds only the config', async () => {
             const result = await workspace.run(['--version']);
             expect(result.exitCode).toBe(0);
             expect(result.stdout).toMatch(/v\d+\.\d+\.\d+/);
-            expect(workspace.exists('.pzstudio', 'home')).toBe(false);
+            expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(
+                true,
+            );
+            expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
+                false,
+            );
         });
 
-        it('--help lists commands and creates no config', async () => {
+        it('--help lists commands and scaffolds only the config', async () => {
             const result = await workspace.run(['--help']);
             expect(result.exitCode).toBe(0);
             expect(result.stdout).toContain('Available commands:');
             expect(result.stdout).toContain('new');
-            expect(workspace.exists('.pzstudio', 'home')).toBe(false);
+            expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(
+                true,
+            );
+            expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
+                false,
+            );
         });
 
-        it('no command prints the banner and creates no config', async () => {
+        it('no command prints the banner and scaffolds only the config', async () => {
             const result = await workspace.run([]);
             expect(result.exitCode).toBe(0);
             expect(result.stdout).toContain('Project Zomboid Studio v');
-            expect(workspace.exists('.pzstudio', 'home')).toBe(false);
+            expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(
+                true,
+            );
+            expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
+                false,
+            );
         });
     });
 

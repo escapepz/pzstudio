@@ -4,11 +4,18 @@ import { registerCommand } from '../registry';
 import { CliError } from '../errors';
 import { extractFlag, hasFlag } from '../args';
 import type { FileDelta } from '@pzstudio/core';
-import { resolveBuildOutputPath, summarizeApplyResult } from '@pzstudio/core';
+import {
+    collectIncludedModIds,
+    createIgnoreMatcher,
+    readIgnoreRulesForDir,
+    resolveBuildOutputPath,
+    summarizeApplyResult,
+} from '@pzstudio/core';
 import { distRootOf, projectDir, resolveProjectConfig } from '../helper';
 import { readGlobalConfig } from '../templateManager';
 import { info, verbose, warn } from '../logger';
 import { createDevSyncForEngine } from '../devsync';
+import { NodeFileSystem } from '@pzstudio/platform-node';
 import {
     assertWatchMaterializable,
     isWatchPathIgnored,
@@ -34,7 +41,7 @@ addHelp(
     mode cannot keep up with live edits, so watch refuses it.
 
     Usages:
-        pzstudio watch               - Syncs both the main and dev_branch outputs.
+        pzstudio watch               - Syncs the outputs selected by project.json build.target (both by default).
         pzstudio watch --production  - Syncs only the main workshop output.
         pzstudio watch --development - Syncs only the dev_branch workshop output.
         pzstudio watch --both        - Syncs both workshop outputs.
@@ -60,22 +67,36 @@ export async function watchCmd() {
     const isProduction = hasFlag('production');
     const isDevelopment = hasFlag('development');
     const isBoth = hasFlag('both');
-    // Mutually exclusive flag combinations are rejected by
-    // validateInvocation (CLI-1) before the handler runs.
-    const variants = resolveWatchVariants({
-        production: isProduction,
-        development: isDevelopment,
-        both: isBoth,
-    });
+    const variants = resolveWatchVariants(
+        {
+            production: isProduction,
+            development: isDevelopment,
+            both: isBoth,
+        },
+        projectConfig.build?.target,
+    );
+    const source =
+        isProduction || isDevelopment || isBoth
+            ? undefined
+            : projectConfig.build?.target
+              ? 'build.target'
+              : undefined;
 
     const projectPath = projectDir();
-    // Dist-always: the watcher ignores the canonical dist output tree (the
-    // engine's only write target); the deployment target is never a
-    // watcher concern — except its junction, which surfaces the same
-    // writes when it sits inside the project (see watchIgnoreGlobs).
     const outDir = distRootOf(projectPath);
-    // Materialize resolution BEFORE the session starts: the copy-mode
-    // refusal must fail the command up front, never mid-session.
+
+    const nodeFs = new NodeFileSystem();
+    let ignoreMatcher: ((rel: string) => boolean) | undefined;
+    const reloadIgnoreRules = async (): Promise<void> => {
+        try {
+            ignoreMatcher = createIgnoreMatcher({
+                '': await readIgnoreRulesForDir(nodeFs, projectPath),
+            }).isIgnored;
+        } catch {}
+    };
+    await reloadIgnoreRules();
+    const ignorePredicate = (rel: string): boolean =>
+        ignoreMatcher?.(rel) ?? false;
     const materialization: MaterializationResolution = resolveMaterialization({
         projectRoot: projectPath,
         effectiveOutdir: projectConfig.outdir,
@@ -84,6 +105,12 @@ export async function watchCmd() {
         flagMaterialize: parseMaterializeFlag(extractFlag('materialize')),
         noMaterialize: hasFlag('no-materialize'),
     });
+    if (materialization.refused) {
+        throw new CliError(materialization.refused, {
+            tryHint:
+                'Set project.json "outdir" to a dedicated directory outside the project (pzstudio new writes "~/Zomboid/Workshop").',
+        });
+    }
     assertWatchMaterializable(materialization);
     verbose(`Project root: ${projectPath}`);
     verbose(`Output root: ${outDir}`);
@@ -98,18 +125,11 @@ export async function watchCmd() {
                 : 'skip'
         }`,
     );
-    // Compact single-line banner (CLI-7): what is syncing and how to stop.
     info(
-        `Syncing '${projectConfig.workshop.title}' (${variants.join(' + ')}) — press Ctrl+C to stop.`,
+        `Syncing '${projectConfig.workshop.title}' (${variants.join(' + ')}${source ? ` — ${source}` : ''}) — press Ctrl+C to stop.`,
     );
 
-    // Engine command: plan-input emissions must follow the active invocation
-    // logger (doc 11 §12) via the internal engine path, while the §13 raw
-    // legacy settings/transport composition and the anchor side effect stay
-    // with the (signature-frozen) facade export.
     const session = createDevSyncForEngine(projectPath);
-    // Initial full build: on failure the session is stopped and the command
-    // exits — watching an output that could not be built helps nobody.
     try {
         await session.start(variants);
     } catch (e) {
@@ -117,15 +137,16 @@ export async function watchCmd() {
         throw e;
     }
 
-    // Materialize after the initial build: one junction per synced item
-    // (mode 'symlink'), created ONCE — every subsequent apply flows through
-    // the link at O(0) cost, which is exactly why watch runs in symlink
-    // mode. Non-fatal by contract; refusals surface and doctor reports.
     if (materialization.action === 'materialize') {
         const anchoredConfig = { ...projectConfig, outdir: outDir };
-        const itemNames = variants.map((variant) =>
-            basename(resolveBuildOutputPath(anchoredConfig, variant)),
-        );
+        const itemNames = variants
+            .filter(
+                (variant) =>
+                    collectIncludedModIds(projectConfig, variant).length > 0,
+            )
+            .map((variant) =>
+                basename(resolveBuildOutputPath(anchoredConfig, variant)),
+            );
         await maybeMaterializeBuiltItems(materialization, itemNames, {
             projectRoot: projectPath,
             backupExisting: hasFlag('backup-existing-workshop'),
@@ -141,9 +162,6 @@ export async function watchCmd() {
         const batch = pending.splice(0, pending.length);
         if (batch.length === 0) return;
         const result = await session.apply(batch);
-        // A successful sync is otherwise silent: say what a batch did so
-        // "nothing happened" is never ambiguous again (same wording the
-        // extension's output channel uses).
         const summary = summarizeApplyResult(result);
         if (summary) {
             info(`- ${summary}.`);
@@ -180,6 +198,10 @@ export async function watchCmd() {
                 return;
             }
             for (const event of events) {
+                const name = basename(event.path);
+                if (name === '.gitignore' || name === '.pzstudioignore') {
+                    void reloadIgnoreRules();
+                }
                 if (
                     isWatchPathIgnored(
                         projectPath,
@@ -188,13 +210,11 @@ export async function watchCmd() {
                         materialization.action === 'materialize'
                             ? materialization.outDir
                             : undefined,
+                        ignorePredicate,
                     )
                 ) {
                     continue;
                 }
-                // parcel's 'update' is our 'change'; directories pass
-                // through as create/delete events and the session decides
-                // what they mean (it never writes a directory as a file).
                 const type: FileDelta['type'] =
                     event.type === 'update'
                         ? 'change'
@@ -205,10 +225,6 @@ export async function watchCmd() {
             }
         },
         {
-            // Cheaper to drop the output trees natively than to filter their
-            // events after delivery (watching our own writes is pure noise):
-            // the canonical dist root, plus the deployment root when it sits
-            // inside the project (a junction surfaces the same writes).
             ignore: watchIgnoreGlobs(
                 projectPath,
                 outDir,
@@ -232,16 +248,13 @@ export async function watchCmd() {
         await session.stop();
         resolveStopped();
     };
-    // The command owns its interruption (CLI-6): one handler, one message,
-    // exit 130. runCLI no longer installs a process-level handler, so
-    // Ctrl+C no longer double-reports.
     process.once('SIGINT', () => {
         process.exitCode = 130;
         void shutdown();
     });
 
     await stopped;
-    info(`Development sync stopped.`);
+    info(`Development sync stopped. (exit 130 — Ctrl+C/SIGINT convention)`);
 }
 
 registerCommand({

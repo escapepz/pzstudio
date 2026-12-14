@@ -83,12 +83,10 @@ describe('modconfig command (E2E)', () => {
         workspace.assertSuccess(exclude);
         expect(workspace.readJson('project.json').excludes).toEqual(['mod_a']);
 
-        // Excluding again is a silent no-op
         const again = await workspace.run('modconfig', ['mod_a', 'exclude']);
         workspace.assertSuccess(again);
         expect(workspace.readJson('project.json').excludes).toEqual(['mod_a']);
 
-        // devonly removes the exclusion
         const devonly = await workspace.run('modconfig', ['mod_a', 'devonly']);
         workspace.assertSuccess(devonly);
         const config = workspace.readJson('project.json');
@@ -130,8 +128,11 @@ describe('modconfig command (E2E)', () => {
             'modInfo',
             'sometimes',
         ]);
-        workspace.assertFailure(bad);
-        workspace.assertStderr(bad, "Invalid modInfo value 'sometimes'");
+        workspace.assertFailure(bad, 2);
+        workspace.assertStderr(
+            bad,
+            "Invalid modInfo value 'sometimes' (expected one of: auto, skip, auto-if-missing)",
+        );
 
         const good = await workspace.run('modconfig', [
             'mod_a',
@@ -152,8 +153,11 @@ describe('modconfig command (E2E)', () => {
             'naem',
             'Typo',
         ]);
-        workspace.assertFailure(unknown);
-        workspace.assertStderr(unknown, "Unknown mod config key 'naem'");
+        workspace.assertFailure(unknown, 2);
+        workspace.assertStderr(
+            unknown,
+            "Unknown mod config key 'naem' (expected one of:",
+        );
 
         const required = await workspace.run('modconfig', [
             'mod_a',
@@ -164,6 +168,15 @@ describe('modconfig command (E2E)', () => {
         workspace.assertStderr(
             required,
             "Key 'description' is required by project.json",
+        );
+    });
+
+    it('should reject an unknown action, naming show with the rest (bf4-n08)', async () => {
+        const unknown = await workspace.run('modconfig', ['mod_a', 'bogus']);
+        workspace.assertFailure(unknown, 2);
+        workspace.assertStderr(
+            unknown,
+            "Unknown modconfig action 'bogus' (expected one of: show, include, devonly, exclude, set, unset).",
         );
     });
 

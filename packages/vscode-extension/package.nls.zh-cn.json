@@ -24,7 +24,7 @@
     "config.build.target.enumDescriptions.production": "构建主工作坊输出（--production）",
     "config.build.target.enumDescriptions.development": "构建 dev_branch 工作坊输出（--development）",
     "config.build.target.enumDescriptions.both": "同时构建 main 和 dev_branch 两个 workshop 输出（--both）。",
-    "config.confirmBeforeRun.description": "在运行 Build 或 Clean 前请求确认（防止游戏正在读取输出时误点）。",
+    "config.confirmBeforeRun.description": "在运行 Build、Clean、删除或重命名前请求确认（防止游戏正在读取输出时误点）。",
     "config.language.description": "PZ Studio 界面的显示语言（资源管理器树、输入提示和通知）。'auto' 表示跟随 VS Code 的显示语言。由 VS Code 自身显示的命令标题和设置说明始终跟随 VS Code 的显示语言。",
     "command.new.title": "PZStudio: 新建项目",
     "command.add.title": "PZStudio: 添加模组",
@@ -47,5 +47,6 @@
     "config.newProject.defaultLocation.description": "新项目的首选默认文件夹。New Project 的选择器从此处打开；取消该选择器会中止项目创建，不会选择任何回退文件夹。",
     "command.watch.title": "PZStudio: 切换开发同步",
     "command.doctor.title": "PZStudio: 运行诊断",
+    "command.analyzeGameLog.title": "PZ Studio: 分析游戏日志",
     "command.openProjectJson.title": "PZStudio: 打开 project.json"
 }

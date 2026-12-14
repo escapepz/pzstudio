@@ -4,10 +4,12 @@ import { expect } from '../expect';
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
 import { CliError } from '../errors';
+import { CliUsageError } from '../parser';
 import { hasFlag } from '../args';
 import { log, verbose } from '../logger';
 import {
     generateModInfoText,
+    projectDir,
     resolveProjectConfig,
     resolveModInfoTargets,
 } from '../helper';
@@ -25,11 +27,6 @@ addHelp(
         --verbose        - Enable diagnostic output.`,
 );
 
-/**
- * Handle the modinfo command.
- * @param action The action to perform (e.g., 'generate').
- * @param modId The ID of the mod to process (optional).
- */
 export async function modinfoCmd(action: string, modId?: string) {
     expect('param [action]', action, 'string');
     expect('param [modId]', modId, 'string|undefined');
@@ -39,23 +36,26 @@ export async function modinfoCmd(action: string, modId?: string) {
         throw new CliError('No pzstudio project found.');
     }
 
+    const projectRoot = projectDir();
+
     if (action === 'generate') {
         if (modId) {
-            await generateForMod(modId, projectConfig);
+            await generateForMod(modId, projectConfig, projectRoot);
         } else {
-            await generateForAll(projectConfig);
+            await generateForAll(projectConfig, projectRoot);
         }
     } else {
-        throw new Error(`Unknown modinfo action [${action}]`);
+        throw new CliUsageError(
+            `Unknown modinfo action '${action}' (expected one of: generate).`,
+        );
     }
 }
 
-/**
- * Generate mod.info for a specific mod.
- * @param modId The mod id
- * @param projectConfig The project config
- */
-async function generateForMod(modId: string, projectConfig: any) {
+async function generateForMod(
+    modId: string,
+    projectConfig: any,
+    projectRoot: string,
+) {
     const mod = projectConfig.mods[modId];
     if (!mod) {
         throw new Error(`Mod [${modId}] not found in project.json`);
@@ -71,7 +71,7 @@ async function generateForMod(modId: string, projectConfig: any) {
     }
 
     verbose(`Resolving mod.info targets for mod '${modId}'...`);
-    const targets = resolveModInfoTargets(modId);
+    const targets = resolveModInfoTargets(modId, projectRoot);
     if (targets.length === 0) {
         verbose(`No Build 42 targets found for mod '${modId}'.`);
         log(
@@ -81,8 +81,6 @@ async function generateForMod(modId: string, projectConfig: any) {
     }
 
     verbose(`Found targets for '${modId}': ${targets.join(', ')}`);
-    // --force overwrites existing files regardless of the auto-if-missing
-    // default; build.modInfo "auto" already means overwrite.
     const overwrite = hasFlag('force') || modInfoFlag === 'auto';
     for (const targetDir of targets) {
         const modInfoPath = join(targetDir, 'mod.info');
@@ -104,11 +102,7 @@ async function generateForMod(modId: string, projectConfig: any) {
     }
 }
 
-/**
- * Generate mod.info for all eligible mods.
- * @param projectConfig The project config
- */
-async function generateForAll(projectConfig: any) {
+async function generateForAll(projectConfig: any, projectRoot: string) {
     log('Generating mod.info for all eligible mods...');
     const mods = Object.keys(projectConfig.mods).filter((id) => {
         const isExcluded = projectConfig.excludes.includes(id);
@@ -121,7 +115,7 @@ async function generateForAll(projectConfig: any) {
     verbose(`Eligible mods for mod.info: ${mods.join(', ')}`);
 
     for (const modId of mods) {
-        await generateForMod(modId, projectConfig);
+        await generateForMod(modId, projectConfig, projectRoot);
     }
 }
 

@@ -304,7 +304,7 @@ Installs the exact tarball once and walks the user golden path in three NON-REUS
 
 - **HOME_A offline:** `new "Offline Smoke" --offline` → `doctor` exits 0.
 - **HOME_B online:** `new "Smoke Mod"` → `doctor` → `build` — build resolves the workshop template through the real network path (git clone or zip fetch), with a hard timeout.
-- **HOME_C POSIX:** `watch` → banner → touch a Lua source → wait for the sync summary → SIGINT → exit 130 with exactly one `Development sync stopped.` message. Skipped on win32 (SIGINT delivery to children is unreliable there; CI ubuntu/macos verify it).
+- **HOME_C POSIX:** `watch` → banner → touch a Lua source → wait for the sync summary → SIGINT → exit 130 with exactly one `Development sync stopped.` message. Skipped on win32 (SIGINT delivery to children is unreliable there; the CI ubuntu gate verifies it).
 
 The workshop template cache in HOME_C is seeded from the tarball's own `.template-legacy` bundle so the watch startup build is hermetic. Every scenario has hard timeouts and the script always terminates the child process trees it spawned, so CI can never hang.
 

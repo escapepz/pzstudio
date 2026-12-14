@@ -25,7 +25,6 @@ describe('build command e2e', () => {
     });
 
     it('should build a project created with new', async () => {
-        // 1. Create a new project
         const projectTitle = 'Build Project';
         const modId = 'build_mod';
 
@@ -56,9 +55,6 @@ describe('build command e2e', () => {
         workspace.assertSuccess(buildResult);
 
         try {
-            // Dist-always: no outdir configured anywhere → pure build mode.
-            // The artifacts land in the project's canonical dist root and
-            // nothing is deployed.
             const expectedOutDir = path.join(
                 workspace.dir,
                 'dist',
@@ -131,14 +127,9 @@ describe('build command e2e', () => {
         const buildResult = await workspace.run('build');
         workspace.assertSuccess(buildResult);
 
-        // Dist-always: artifacts land in dist; the configured outdir
-        // receives the per-item junction (mode 'symlink', the default).
         const distItem = path.join(workspace.dir, 'dist', projectTitle);
         expect(fs.existsSync(distItem)).toBe(true);
         expect(fs.existsSync(path.join(distItem, 'workshop.txt'))).toBe(true);
-        // The ownership marker must live in DIST, not the deployment root:
-        // it is what proves ownership to the junction cascade on every
-        // later build.
         expect(
             fs.existsSync(path.join(distItem, '.pzstudio-output.json')),
         ).toBe(true);
@@ -148,8 +139,6 @@ describe('build command e2e', () => {
                 .isSymbolicLink(),
         ).toBe(true);
 
-        // A second build re-inspects the existing junction: with the marker
-        // in place it must stay OK_LINK, never degrade to UNOWNED_TARGET.
         const secondBuild = await workspace.run('build');
         workspace.assertSuccess(secondBuild);
         expect(secondBuild.stderr.join('\n')).not.toMatch(
@@ -196,7 +185,6 @@ describe('build command e2e', () => {
             fs.writeFileSync(projectJsonPath, JSON.stringify(cfg, null, 2));
         };
 
-        // Build 1 — default symlink: a junction at the deployment root.
         const first = await workspace.run('build');
         workspace.assertSuccess(first);
         expect(fs.lstatSync(slot).isSymbolicLink()).toBe(true);
@@ -204,8 +192,6 @@ describe('build command e2e', () => {
             fs.existsSync(path.join(distItem, '.pzstudio-output.json')),
         ).toBe(true);
 
-        // Build 2 — copy: the junction is unlinked, a real reconciled copy
-        // carrying the copy marker replaces it.
         setMaterialize('copy');
         const second = await workspace.run('build');
         workspace.assertSuccess(second);
@@ -219,8 +205,6 @@ describe('build command e2e', () => {
             fs.existsSync(path.join(distItem, '.pzstudio-output.json')),
         ).toBe(true);
 
-        // Build 3 — back to symlink: the proven-clean copy slot is removed
-        // and the junction restored; dist is untouched throughout.
         setMaterialize('symlink');
         const third = await workspace.run('build');
         workspace.assertSuccess(third);
@@ -237,9 +221,6 @@ describe('build command e2e', () => {
         workspace.write(
             'project.json',
             JSON.stringify({
-                // A path that passes through an existing FILE: creating a
-                // directory under it fails on every platform (ENOTDIR),
-                // unlike Windows-reserved characters such as '?'.
                 outdir: './project.json',
                 workshop: {
                     title: 'Invalid OutDir',
@@ -252,9 +233,6 @@ describe('build command e2e', () => {
         workspace.write(path.join('mod', 'poster.png'), 'fake image');
 
         const buildResult = await workspace.run('build');
-        // Dist-always: the artifacts are complete in dist; the outdir is a
-        // deployment target — an unusable one is a surfaced, non-fatal
-        // materialize failure, never a build failure.
         workspace.assertSuccess(buildResult);
         expect(
             fs.existsSync(path.join(workspace.dir, 'dist', 'Invalid OutDir')),
@@ -283,7 +261,6 @@ describe('build command e2e', () => {
         );
         workspace.write(path.join(modId, 'poster.png'), 'fake image');
 
-        // Create a stale file in the canonical dist output directory
         const outModPath = path.join(
             workspace.dir,
             'dist',
@@ -306,6 +283,123 @@ describe('build command e2e', () => {
         );
         expect(fs.existsSync(path.join(outModPath, 'poster.png'))).toBe(true);
     });
+
+    it('the mai ext-build flow must land generated mod.info in dist (d21-B1 ground truth)', async () => {
+        // The d21 mai journey through the product doors: ext newHere + 3x
+        // ext add on a fresh offline home, one editor-written fixture, then
+        // ext build. The ext door (studio.run) drives this same command
+        // registry; resolveFlags puts --offline on new/add only, and build
+        // runs bare (the default main target).
+        const newResult = await workspace.run('new', [
+            'Mai First Mod',
+            'mai_first_mod',
+            '--offline',
+        ]);
+        workspace.assertSuccess(newResult);
+        const projectDir = path.join(workspace.dir, 'mai_first_mod');
+
+        for (const [name, id] of [
+            ['Mai Helper One', 'mai_helper_one'],
+            ['Mai Helper Two', 'mai_helper_two'],
+            ['Mai Helper Three', 'mai_helper_three'],
+        ] as const) {
+            workspace.assertSuccess(
+                await workspace.run('add', [name, id, '--offline'], projectDir),
+            );
+        }
+
+        // The simulated editor write (d21 journey step 13): the entry lua
+        // lands in the first helper mod's 42/ branch (the template layout).
+        workspace.write(
+            path.join(
+                'mai_first_mod',
+                'mai_helper_one',
+                '42',
+                'media',
+                'lua',
+                'client',
+                'mai_helper_one',
+                'mai_entry.lua',
+            ),
+            'local M = {}\nfunction M.onGameStart() end\nreturn M\n',
+        );
+
+        const buildResult = await workspace.run('build', [], projectDir);
+        workspace.assertSuccess(buildResult);
+
+        const itemDir = path.join(projectDir, 'dist', 'Mai First Mod');
+        expect(
+            fs.existsSync(path.join(itemDir, '.pzstudio-output.json')),
+            'the built item must carry the output ownership marker',
+        ).toBe(true);
+        const entryDist = path.join(
+            itemDir,
+            'Contents',
+            'mods',
+            'mai_helper_one',
+            '42',
+            'media',
+            'lua',
+            'client',
+            'mai_helper_one',
+            'mai_entry.lua',
+        );
+        expect(
+            fs.existsSync(entryDist),
+            `the built item must carry the fixture lua at Contents/mods/mai_helper_one/42/media/lua/client/mai_helper_one/mai_entry.lua`,
+        ).toBe(true);
+        expect(
+            fs.existsSync(path.join(itemDir, 'workshop.txt')),
+            'the built item must carry workshop.txt (the VDF payload)',
+        ).toBe(true);
+
+        // The d21-B1 ground truth, stated at the paths the build actually
+        // produces (VM evidence, d21 dossier): every roster mod's generated
+        // mod.info lands PER BRANCH FOLDER (42/ + common/ — the media-bearing
+        // targets planModOperations resolves from the source tree), each
+        // non-empty and declaring the unprefixed mod id. Template mods ship
+        // NO source mod.info, so the mod ROOT carries none in dist — the
+        // d08/day04 contract a root-path probe misreads as "empty".
+        for (const modId of [
+            'mai_first_mod',
+            'mai_helper_one',
+            'mai_helper_two',
+            'mai_helper_three',
+        ] as const) {
+            for (const branch of ['42', 'common'] as const) {
+                const branchModInfoPath = path.join(
+                    itemDir,
+                    'Contents',
+                    'mods',
+                    modId,
+                    branch,
+                    'mod.info',
+                );
+                expect(
+                    fs.existsSync(branchModInfoPath),
+                    `the build must generate ${branch}/mod.info for '${modId}' in the item`,
+                ).toBe(true);
+                const branchModInfo = fs.readFileSync(
+                    branchModInfoPath,
+                    'utf8',
+                );
+                expect(
+                    branchModInfo,
+                    `the generated ${branch}/mod.info for '${modId}' must not be empty`,
+                ).not.toBe('');
+                expect(
+                    new RegExp(`^id=${modId}$`, 'm').test(branchModInfo),
+                    `the generated ${branch}/mod.info for '${modId}' must declare id=${modId}`,
+                ).toBe(true);
+            }
+            expect(
+                fs.existsSync(
+                    path.join(itemDir, 'Contents', 'mods', modId, 'mod.info'),
+                ),
+                `a template mod carries NO mod.info at the mod ROOT in dist (the generated file is per branch folder) — '${modId}'`,
+            ).toBe(false);
+        }
+    }, 60000);
 
     it('should not generate mod.info when build.modInfo is skip', async () => {
         const projectTitle = 'Skip ModInfo';

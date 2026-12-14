@@ -1,29 +1,46 @@
 'use strict';
 
-/**
- * UX-06: the Development Sync toggle's startup presentation. The palette
- * command owns the startup UI: the initial full build of both outputs runs
- * inside a native withProgress window that stays up until controller.start()
- * settles, and a startup failure is handled at the command boundary —
- * exactly one user-facing notification (the controller's [WARN] output
- * channel line is the diagnostic, and the real logger's warn path never
- * toasts), no unhandled rejection, no success signal, controller back to
- * idle. The controller contract itself (warn + cleanup + rethrow) is pinned
- * in extUtilDevSync.test.ts and is not changed here; the toggle-off stop
- * flow, picker cancellation (UX-02) and the no-project warning are pinned
- * as preserved behavior.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', async () => {
     const { createVscodeMock } = await import('../helpers/vscode-mock');
-    return createVscodeMock();
+    const mock = createVscodeMock() as Record<string, unknown>;
+    class FunctionalEventEmitter<T> {
+        private listeners: Array<(value: T) => unknown> = [];
+        readonly event = (listener: (value: T) => unknown) => {
+            this.listeners.push(listener);
+            return {
+                dispose: () => {
+                    const index = this.listeners.indexOf(listener);
+                    if (index >= 0) {
+                        this.listeners.splice(index, 1);
+                    }
+                },
+            };
+        };
+        readonly fire = (value: T): void => {
+            for (const listener of [...this.listeners]) {
+                listener(value);
+            }
+        };
+        readonly dispose = vi.fn(() => {
+            this.listeners = [];
+        });
+    }
+    mock.EventEmitter = FunctionalEventEmitter;
+    return mock;
 });
 
 import * as vscode from 'vscode';
-import { registerWatchCommand } from '../../packages/vscode-extension/src/commands/watch';
+import {
+    registerWatchCommand,
+    registerDevSyncStatusBar,
+} from '../../packages/vscode-extension/src/commands/watch';
 import { DevSyncController } from '../../packages/vscode-extension/src/util/devsync';
+import {
+    DevSyncManager,
+    DevSyncStateService,
+} from '../../packages/vscode-extension/src/util/devSyncState';
 import { createPZLogger } from '../../packages/vscode-extension/src/util/logger';
 import type { BuildSession, PzStudio } from '@pzstudio/cli/api';
 
@@ -35,7 +52,6 @@ const folder = (parts: string[]) => ({
 });
 const fsPath = (parts: string[]) => new UriCtor(parts).fsPath;
 
-/** A BuildSession-shaped stub: the controller drives exactly these calls. */
 function fakeSession() {
     return {
         start: vi.fn(async () => {}),
@@ -54,11 +70,6 @@ function fakeSession() {
     };
 }
 
-/**
- * Minimal PzStudio stub: the controller calls createDevSync and — since
- * UX-09 — resolveOutDir. The root sits outside every project used here, so
- * these startup-presentation pins are unaffected by filtering decisions.
- */
 function studioStub(session: BuildSession): PzStudio {
     return {
         createDevSync: vi.fn(() => session),
@@ -68,17 +79,11 @@ function studioStub(session: BuildSession): PzStudio {
 
 interface ProgressRecord {
     options: { location?: unknown; title?: string; cancellable?: boolean };
-    /** Flips once the progress window's promise settles either way. */
     settled: boolean;
 }
 
 let progressRecords: ProgressRecord[] = [];
 
-/**
- * Records every withProgress invocation — options plus the exact promise
- * the command awaits — while keeping the default pass-through behavior, so
- * "the progress window stayed up" is observable without any timers.
- */
 function recordProgress(): void {
     asMock(vscode.window.withProgress).mockImplementation(
         async (options: ProgressRecord['options'], task: () => unknown) => {
@@ -94,7 +99,6 @@ function recordProgress(): void {
     );
 }
 
-/** Workspace whose roots (and only those) contain a project.json. */
 function withProjects(...roots: string[]) {
     (
         vscode.workspace as unknown as { workspaceFolders: unknown }
@@ -109,8 +113,23 @@ function withProjects(...roots: string[]) {
         },
     );
     asMock(vscode.workspace.fs.readDirectory).mockResolvedValue([]);
-    // Picker labels tolerate unreadable project.json files.
     asMock(vscode.workspace.fs.readFile).mockRejectedValue(new Error('ENOENT'));
+}
+
+interface StatusBarRecord {
+    text: string;
+    tooltip?: string;
+    color?: { id: string };
+    command?: string;
+    show: import('vitest').Mock;
+    dispose: import('vitest').Mock;
+}
+
+function statusBarRecord(): StatusBarRecord {
+    const results = asMock(vscode.window.createStatusBarItem).mock
+        .results as Array<{ value: StatusBarRecord }>;
+    expect(results.length).toBeGreaterThan(0);
+    return results[results.length - 1].value;
 }
 
 interface Harness {
@@ -119,14 +138,10 @@ interface Harness {
     handler: () => Promise<void>;
     channel: { appendLine: import('vitest').Mock };
     controller: DevSyncController;
+    manager: DevSyncManager;
+    item: StatusBarRecord;
 }
 
-/**
- * Registers the watch command on a REAL DevSyncController wired to a studio
- * stub, so progress/error handling is judged by what the command actually
- * does to the controller lifecycle — not by mock bookkeeping alone.
- * `startImpl` gates the initial build inside the session.
- */
 function setup(startImpl?: () => Promise<void>): Harness {
     const session = fakeSession();
     if (startImpl) {
@@ -136,14 +151,13 @@ function setup(startImpl?: () => Promise<void>): Harness {
     const channel = vscode.window.createOutputChannel('PZ Studio') as {
         appendLine: import('vitest').Mock;
     };
-    // The REAL extension logger: its warn() only writes the channel line —
-    // proving one-notification-on-failure needs the actual warn path, not a
-    // mock that could hide a second toast.
     const controller = new DevSyncController(
         studio,
         createPZLogger(channel as never),
     );
-    registerWatchCommand(controller);
+    const manager = new DevSyncManager(controller, new DevSyncStateService());
+    registerWatchCommand(manager);
+    registerDevSyncStatusBar(manager);
     const calls = asMock(vscode.commands.registerCommand).mock.calls as Array<
         [string, () => Promise<void>]
     >;
@@ -155,10 +169,12 @@ function setup(startImpl?: () => Promise<void>): Harness {
         handler: entry![1],
         channel,
         controller,
+        manager,
+        item: statusBarRecord(),
     };
 }
 
-describe('pzstudio.watch — startup progress and failure handling (UX-06)', () => {
+describe('pzstudio.watch — gated manager toggle: startup progress and failure handling (UX-06 + UX-15)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         progressRecords = [];
@@ -168,9 +184,9 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         ).activeTextEditor = undefined;
     });
 
-    it('successful start runs inside native progress and keeps the existing success message', async () => {
+    it('successful start runs inside native progress and lands the status bar on the running project — no success popup', async () => {
         withProjects('proj');
-        const { handler, studio, session, controller } = setup();
+        const { handler, studio, session, controller, manager, item } = setup();
 
         await expect(handler()).resolves.toBeUndefined();
 
@@ -181,7 +197,6 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         expect(options.title).toBe(
             "PZStudio: starting development sync for 'proj'…",
         );
-        // The progress window closed only after the startup settled.
         expect(progressRecords[0].settled).toBe(true);
         expect(asMock(studio.createDevSync)).toHaveBeenCalledWith(
             fsPath(['proj']),
@@ -190,22 +205,31 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
             'main',
             'development',
         ]);
+
         expect(
             asMock(vscode.window.showInformationMessage),
-        ).toHaveBeenCalledWith(
-            "PZStudio: development sync started for 'proj' — run the command again to stop.",
-        );
+        ).not.toHaveBeenCalled();
+
         expect(controller.active).toBe(true);
-        await controller.dispose();
+        expect(manager.state.phase).toBe('syncing');
+
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
+        expect(item.color).toBeUndefined();
+        expect(item.tooltip).toBe(
+            "PZStudio: development sync running for 'proj' — click to stop.",
+        );
+        expect(item.command).toBe('pzstudio.watch');
+
+        await manager.dispose();
     });
 
-    it('progress stays active until the pending initial build resolves', async () => {
+    it('progress stays active until the pending initial build resolves; mid-gate the status bar shows the starting phase', async () => {
         withProjects('proj');
         let releaseStart!: () => void;
         const gate = new Promise<void>((resolve) => {
             releaseStart = resolve;
         });
-        const { handler, controller } = setup(() => gate);
+        const { handler, controller, manager, item } = setup(() => gate);
 
         let done = false;
         const running = handler().then(() => {
@@ -213,13 +237,13 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         });
         await vi.waitFor(() => expect(progressRecords).toHaveLength(1));
 
-        // The startup is still gated: the progress window is up, the command
-        // has not completed and nothing announced success yet.
         expect(progressRecords[0].settled).toBe(false);
         expect(done).toBe(false);
         expect(
             asMock(vscode.window.showInformationMessage),
         ).not.toHaveBeenCalled();
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
+        expect(item.tooltip).toContain('is starting');
 
         releaseStart();
         await running;
@@ -227,26 +251,22 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         expect(done).toBe(true);
         expect(
             asMock(vscode.window.showInformationMessage),
-        ).toHaveBeenCalledTimes(1);
+        ).not.toHaveBeenCalled();
         expect(controller.active).toBe(true);
-        await controller.dispose();
+        await manager.dispose();
     });
 
-    it('startup failure is handled at the command boundary: one notification, no success, controller idle', async () => {
+    it('startup failure is handled at the command boundary: one notification, no success, manager idle, status bar back to off', async () => {
         withProjects('proj');
-        const { handler, session, controller, channel } = setup(() =>
-            Promise.reject(new Error('boom')),
+        const { handler, session, controller, manager, channel, item } = setup(
+            () => Promise.reject(new Error('boom')),
         );
 
-        // The command handles the rejection — nothing escapes the handler.
         await expect(handler()).resolves.toBeUndefined();
 
-        // Progress closed despite the failure.
         expect(progressRecords).toHaveLength(1);
         expect(progressRecords[0].settled).toBe(true);
 
-        // Exactly ONE user-facing notification, naming the operation, the
-        // project and the reason — not a generic host error.
         const errors = asMock(vscode.window.showErrorMessage).mock.calls;
         expect(errors).toHaveLength(1);
         expect(errors[0][0]).toContain(
@@ -254,15 +274,11 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         );
         expect(errors[0][0]).toContain('boom');
 
-        // No success signal, no stray warnings.
         expect(
             asMock(vscode.window.showInformationMessage),
         ).not.toHaveBeenCalled();
         expect(asMock(vscode.window.showWarningMessage)).not.toHaveBeenCalled();
 
-        // The controller's diagnostic warning still landed in the output
-        // channel (the real logger.warn never toasts — the notification
-        // above is the only user surface for this failure).
         expect(channel.appendLine).toHaveBeenCalledWith(
             expect.stringContaining('[WARN]'),
         );
@@ -270,20 +286,21 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
             expect.stringContaining('boom'),
         );
 
-        // No false-active state, no half-registered watcher, disposal stays
-        // clean (the half-started session is dropped without a stop call —
-        // the exact cleanup contract pinned in extUtilDevSync.test.ts).
         expect(
             asMock(vscode.workspace.createFileSystemWatcher),
         ).not.toHaveBeenCalled();
         expect(controller.active).toBe(false);
-        await expect(controller.dispose()).resolves.toBeUndefined();
+        expect(manager.state.phase).toBe('idle');
+        expect(manager.state.lastError).toBe('boom');
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        expect(item.color).toBeDefined();
+        await expect(manager.dispose()).resolves.toBeUndefined();
         expect(asMock(session.stop)).not.toHaveBeenCalled();
     });
 
     it('picker cancellation aborts with no progress, no startup and no warning (UX-02 preserved)', async () => {
         withProjects('one', 'two');
-        const { handler, studio } = setup();
+        const { handler, studio, manager, item } = setup();
         asMock(vscode.window.showQuickPick).mockResolvedValue(undefined);
 
         await expect(handler()).resolves.toBeUndefined();
@@ -293,11 +310,14 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         expect(asMock(studio.createDevSync)).not.toHaveBeenCalled();
         expect(asMock(vscode.window.showWarningMessage)).not.toHaveBeenCalled();
         expect(asMock(vscode.window.showErrorMessage)).not.toHaveBeenCalled();
+        expect(manager.state.phase).toBe('idle');
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        await manager.dispose();
     });
 
     it('no project at all keeps the existing no-project warning with no progress or startup', async () => {
         withProjects();
-        const { handler, studio } = setup();
+        const { handler, studio, manager, item } = setup();
 
         await expect(handler()).resolves.toBeUndefined();
 
@@ -306,14 +326,18 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         );
         expect(progressRecords).toHaveLength(0);
         expect(asMock(studio.createDevSync)).not.toHaveBeenCalled();
+        expect(manager.state.phase).toBe('idle');
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        await manager.dispose();
     });
 
-    it('toggle-off keeps the existing stop flow: no progress, no picker, stop message', async () => {
+    it('toggle-off stops through the manager with no popups at all: the muted off item is the signal', async () => {
         withProjects('proj');
-        const { handler, session, controller } = setup();
+        const { handler, session, controller, manager, item } = setup();
 
         await handler();
         expect(controller.active).toBe(true);
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
 
         await expect(handler()).resolves.toBeUndefined();
 
@@ -321,32 +345,132 @@ describe('pzstudio.watch — startup progress and failure handling (UX-06)', () 
         expect(controller.active).toBe(false);
         expect(
             asMock(vscode.window.showInformationMessage),
-        ).toHaveBeenNthCalledWith(2, 'PZStudio: development sync stopped.');
-        // Only the start opened a progress window; the stop path never does.
+        ).not.toHaveBeenCalled();
         expect(progressRecords).toHaveLength(1);
         expect(asMock(vscode.window.showQuickPick)).not.toHaveBeenCalled();
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        expect(item.color).toBeDefined();
+        expect(item.tooltip).toBe('PZStudio: development sync is off.');
+        await manager.dispose();
     });
 
-    it('a second toggle while a start is in flight creates no duplicate session', async () => {
+    it('a second toggle while a start is in flight queues the stop — no duplicate session, the run drains', async () => {
         withProjects('proj');
         let releaseStart!: () => void;
         const gate = new Promise<void>((resolve) => {
             releaseStart = resolve;
         });
-        const { handler, studio, session, controller } = setup(() => gate);
+        const { handler, studio, session, controller, manager, item } = setup(
+            () => gate,
+        );
 
         const first = handler();
         await vi.waitFor(() => expect(progressRecords).toHaveLength(1));
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
 
-        // The controller's starting guard ignores the second toggle; the
-        // command flow itself still resolves (existing supported semantics).
         await expect(handler()).resolves.toBeUndefined();
+        expect(progressRecords).toHaveLength(1);
         expect(asMock(studio.createDevSync)).toHaveBeenCalledTimes(1);
         expect(asMock(session.start)).toHaveBeenCalledTimes(1);
 
         releaseStart();
         await first;
-        expect(controller.active).toBe(true);
-        await controller.dispose();
+        expect(controller.active).toBe(false);
+        expect(asMock(session.stop)).toHaveBeenCalled();
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        await manager.dispose();
+    });
+
+    it('a manager.start() from a non-idle phase throws instead of re-anchoring the in-flight run', async () => {
+        withProjects('proj');
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        const { studio, session, manager } = setup(() => gate);
+
+        const first = startViaManager(manager);
+        await vi.waitFor(() => expect(manager.state.phase).toBe('starting'));
+
+        await expect(manager.start(fsPath(['proj']))).rejects.toThrow(
+            /already starting/,
+        );
+        expect(manager.state.phase).toBe('starting');
+        expect(asMock(studio.createDevSync)).toHaveBeenCalledTimes(1);
+
+        releaseStart();
+        await first;
+        expect(manager.state.phase).toBe('syncing');
+        expect(asMock(session.start)).toHaveBeenCalledTimes(1);
+        await manager.dispose();
+    });
+
+    it('two stacked commands resolving over the same tick start exactly one run — the loser fails honestly', async () => {
+        withProjects('proj');
+        const { handler, studio, session, manager, item } = setup();
+
+        await expect(Promise.all([handler(), handler()])).resolves.toEqual([
+            undefined,
+            undefined,
+        ]);
+        await vi.waitFor(() => expect(manager.state.phase).toBe('syncing'));
+        expect(asMock(studio.createDevSync)).toHaveBeenCalledTimes(1);
+        expect(asMock(session.start)).toHaveBeenCalledTimes(1);
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
+        expect(asMock(vscode.window.showErrorMessage)).toHaveBeenCalledTimes(1);
+        expect(
+            asMock(vscode.window.showErrorMessage).mock.calls[0][0],
+        ).toContain('already starting');
+        await manager.dispose();
+    });
+});
+
+function startViaManager(manager: DevSyncManager): Promise<void> {
+    return manager.start(fsPath(['proj']));
+}
+
+describe('DevSync status-bar item (UX-15)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        progressRecords = [];
+        recordProgress();
+        (
+            vscode.window as unknown as { activeTextEditor: unknown }
+        ).activeTextEditor = undefined;
+    });
+
+    it('paints muted-off at registration and wires the click to the existing palette command', () => {
+        withProjects('proj');
+        const { manager, item } = setup();
+
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        expect(item.color?.id).toBe('descriptionForeground');
+        expect(item.tooltip).toBe('PZStudio: development sync is off.');
+        expect(item.command).toBe('pzstudio.watch');
+        expect(item.show).toHaveBeenCalled();
+        return manager.dispose();
+    });
+
+    it('stopping keeps the syncing visual (spinner + folder) until the stop settles', async () => {
+        withProjects('proj');
+        let releaseStop!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStop = resolve;
+        });
+        const { handler, session, item, manager } = setup();
+        await handler();
+        asMock(session.stop).mockImplementation(async () => {
+            await gate;
+        });
+
+        const off = handler();
+        await vi.waitFor(() => expect(item.tooltip).toContain('is stopping'));
+        expect(item.text).toBe('$(sync~spin) DevSync: proj');
+        expect(item.color).toBeUndefined();
+
+        releaseStop();
+        await off;
+        expect(item.text).toBe('$(circle-slash) DevSync off');
+        await manager.dispose();
     });
 });

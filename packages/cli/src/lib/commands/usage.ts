@@ -10,9 +10,11 @@ import {
 import { strToU8, zipSync } from 'fflate';
 import { expect } from '../expect';
 import { CliError } from '../errors';
+import { CliUsageError } from '../parser';
 import { addHelp } from '../help';
 import { registerCommand, type CommandContext } from '../registry';
-import { engineIo, log, verbose } from '../logger';
+import { engineIo, info, log, verbose } from '../logger';
+import { printJsonEnvelope } from '../json';
 import {
     getConfigDir,
     readGlobalConfig,
@@ -32,10 +34,12 @@ addHelp(
         pzstudio usage off [--purge]         - Disable local usage logging; add --purge to also delete the log directory.
         pzstudio usage status                - Show where the logs live and what they contain.
         pzstudio usage export [--out <file>] - Bundle the logs into a zip for inspection or sharing.
+        pzstudio usage export --json         - Print a machine-readable envelope instead of the human report.
 
     Flags:
         --purge        - With 'off' only: delete ~/.pzstudio/usage entirely (ignored with the other actions).
-        --out <value>  - With 'export': write the zip to this path instead of pzstudio-usage-<date>.zip in the current directory.`,
+        --out <value>  - With 'export': write the zip to this path instead of pzstudio-usage-<date>.zip in the current directory.
+        --json         - With 'export': print the v1 JSON envelope (schemaVersion/command/result) on stdout; the zip is still written (--out honored).`,
 );
 
 const USAGE_DIR_NAME = 'usage';
@@ -54,7 +58,6 @@ function usageLogDir(): string {
     return join(getConfigDir(), USAGE_DIR_NAME);
 }
 
-/** The events files only — dotfiles (.salt / .notice-shown) never match. */
 function eventFiles(dir: string): string[] {
     if (!existsSync(dir)) return [];
     return readdirSync(dir)
@@ -63,12 +66,6 @@ function eventFiles(dir: string): string[] {
         .map((name) => join(dir, name));
 }
 
-/**
- * Shared store summary for status + export: file count, byte total, valid
- * event count, distinct sessions, unparseable lines skipped and the event
- * timestamp range. Empty/whitespace lines are ignored silently; only
- * non-empty lines that fail to parse count as skipped.
- */
 function summarizeStore(dir: string): UsageSummary {
     const sessions = new Set<string>();
     const stamps: string[] = [];
@@ -129,8 +126,6 @@ function usageOn(): void {
     const config = readGlobalConfig(true, engineIo());
     config.usageLog = { ...config.usageLog, enabled: true };
     writeGlobalConfig(config);
-    // R1: a long-running host (extension) holds the memoized recorder; the
-    // reset makes the very next span re-read the config in this process.
     resetUsageRecorder();
     log('Usage logging is enabled.');
 }
@@ -140,8 +135,6 @@ function usageOff(purge: boolean): void {
     config.usageLog = { ...config.usageLog, enabled: false };
     writeGlobalConfig(config);
     resetUsageRecorder();
-    // --purge is honored only with 'off': this is the one action allowed to
-    // delete the store; everywhere else the flag is silently ignored.
     if (purge) {
         rmSync(usageLogDir(), { recursive: true, force: true });
         log(
@@ -191,10 +184,6 @@ function usageExport(options: CommandContext['options']): void {
         eventCount: summary.eventCount,
         skippedLines: summary.skippedLines,
     };
-    // The bundle carries the manifest plus the events files verbatim —
-    // ONLY events-*.ndjson: the salt and notice dotfiles never leave the
-    // machine. fflate's zipSync takes Uint8Array entries (strToU8 encodes
-    // the manifest as UTF-8; the NDJSON files go in as raw bytes).
     const bundle: Record<string, Uint8Array> = {
         'manifest.json': strToU8(JSON.stringify(manifest, null, 4) + '\n'),
     };
@@ -209,6 +198,19 @@ function usageExport(options: CommandContext['options']): void {
             tryHint:
                 'Check that the directory exists and that the path is writable.',
         });
+    }
+    if (options.json === true) {
+        printJsonEnvelope('usage', {
+            action: 'export',
+            outPath,
+            fileCount: summary.fileCount,
+            totalBytes: summary.totalBytes,
+            eventCount: summary.eventCount,
+            sessionCount: summary.sessionCount,
+            skippedLines: summary.skippedLines,
+            dateRange: summary.dateRange,
+        });
+        return;
     }
     log(
         `Exported ${summary.eventCount} event(s) across ${summary.sessionCount} session(s) from ${summary.fileCount} file(s) to ${outPath}`,
@@ -232,6 +234,12 @@ export function usageCmd(
 
     verbose(`Managing usage logs: ${action}`);
 
+    if (options.purge === true && action !== 'off') {
+        info(
+            `- --purge is ignored unless the action is 'off' (this ${action} does not purge).`,
+        );
+    }
+
     switch (action) {
         case 'on':
             usageOn();
@@ -246,9 +254,9 @@ export function usageCmd(
             usageExport(options);
             return;
         default:
-            throw new CliError(`Unknown usage action "${action}".`, {
-                tryHint: 'Valid actions: on | off | status | export.',
-            });
+            throw new CliUsageError(
+                `Unknown usage action '${action}' (expected one of: on, off, status, export).`,
+            );
     }
 }
 
@@ -256,6 +264,10 @@ registerCommand({
     name: 'usage',
     summary: 'Manage local usage logs (on | off | status | export).',
     positionals: [{ name: 'action', required: true }],
-    flags: [{ name: 'purge' }, { name: 'out', takesValue: true }],
+    flags: [
+        { name: 'purge' },
+        { name: 'out', takesValue: true },
+        { name: 'json' },
+    ],
     run: (ctx) => usageCmd(ctx.positionals[0], ctx.options),
 });

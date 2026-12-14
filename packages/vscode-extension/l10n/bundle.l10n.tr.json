@@ -28,6 +28,8 @@
     "New value for '{0}' of mod '{1}' (array fields are comma-separated; clear the input to remove the field)": "'{1}' modunun '{0}' alanı için yeni değer (dizi alanları virgülle ayrılır; alanı kaldırmak için girdiyi temizleyin)",
     "Build": "Derle",
     "Clean": "Temizle",
+    "Delete": "Sil",
+    "Rename": "Yeniden Adlandır",
     "Run build for project '{0}'?\n\nBuilding while the game is running can leave the output in a broken state.": "'{0}' projesi için derleme çalıştırılsın mı?\n\nOyun çalışırken derleme yapmak çıktıyı bozuk durumda bırakabilir.",
     "Clean build output of project '{0}'?\n\nThis deletes the generated workshop output folder.": "'{0}' projesinin derleme çıktısı temizlensin mi?\n\nBu, oluşturulan atölye çıktı klasörünü siler.",
     "Don't Ask Again": "Bir daha sorma",
@@ -65,5 +67,8 @@
     "Configure Mod": "Mod Yapılandırmasını Düzenle",
     "Show Details": "Ayrıntıları göster",
     "First successful build with PZ Studio!": "PZ Studio ile ilk başarılı build!",
-    "See tips & updates": "İpuçları ve güncellemeleri gör"
+    "See tips & updates": "İpuçları ve güncellemeleri gör",
+    "PZStudio: project created.": "PZStudio: proje oluşturuldu.",
+    "PZStudio: mod added.": "PZStudio: mod eklendi.",
+    "PZStudio: output cleaned.": "PZStudio: çıktı temizlendi."
 }

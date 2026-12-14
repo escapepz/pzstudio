@@ -5,11 +5,14 @@ import { RealEnvWorkspace } from '../helpers/real-env';
 /**
  * Pure-invocation contract of the Commander parser (CLI-1), asserted against
  * the real binary: help/version/unknown command/flag must complete BEFORE any
- * lifecycle side effect (config creation, migrations, project discovery,
- * template resolution), and valued options must never leak into positionals.
+ * heavy lifecycle work (migrations, project discovery, template resolution),
+ * and valued options must never leak into positionals.
  *
- * Side-effect probe: a fresh fake home contains no ~/.pzstudio — a pure
- * invocation must not create one (the old CLI ran migrations on every call).
+ * Side-effect probe: a fresh fake home gains ONLY the silent front-door
+ * scaffold (~/.pzstudio/config.json — the d17-U5 contract, fixed by the
+ * dual-sweep d22-B6 commit) and never a template bootstrap: a pure
+ * invocation must not resolve or materialize templates (the old CLI ran
+ * migrations on every call).
  */
 describe('real env: parser pure-invocation contract', () => {
     let workspace: RealEnvWorkspace;
@@ -22,16 +25,24 @@ describe('real env: parser pure-invocation contract', () => {
         await workspace.cleanup();
     });
 
-    function expectNoStoreCreation(): void {
-        expect(workspace.exists('.pzstudio', 'home')).toBe(false);
+    function expectPureInvocationSideEffects(): void {
+        // The d17-U5 front-door contract (the d22-B6 fix): every invocation,
+        // including help/version/usage errors, silently scaffolds
+        // ~/.pzstudio/config.json. A pure invocation must not bootstrap
+        // the legacy templates.
+        expect(workspace.exists('.pzstudio', 'home')).toBe(true);
+        expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(true);
+        expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
+            false,
+        );
     }
 
-    it('root --help is pure: help on stdout, exit 0, no store created', async () => {
+    it('root --help is pure: help on stdout, exit 0, silent config scaffold', async () => {
         const result = await workspace.run(['--help']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Available commands:');
         expect(result.stderr).toBe('');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('per-command --help is pure and works outside a project', async () => {
@@ -39,14 +50,14 @@ describe('real env: parser pure-invocation contract', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('pzstudio build');
         expect(result.stderr).toBe('');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
-    it('--version is pure: version on stdout, exit 0, no store created', async () => {
+    it('--version is pure: version on stdout, exit 0, silent config scaffold', async () => {
         const result = await workspace.run(['--version']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain(`v${version}`);
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('help/version output carries no ANSI control bytes when piped', async () => {
@@ -60,14 +71,14 @@ describe('real env: parser pure-invocation contract', () => {
         const result = await workspace.run(['watxh']);
         expect(result.exitCode).toBe(2);
         expect(result.stderr).toContain('Unknown command [watxh]');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('unknown flag is a usage error (exit 2) with no side effects', async () => {
         const result = await workspace.run(['build', '--wat']);
         expect(result.exitCode).toBe(2);
         expect(result.stderr).toContain('--wat');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('valued option does not become a positional (Q1)', async () => {
@@ -78,7 +89,7 @@ describe('real env: parser pure-invocation contract', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Available commands:');
         expect(result.stderr).toBe('');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('global flag before the command parses cleanly (Q2)', async () => {
@@ -86,7 +97,7 @@ describe('real env: parser pure-invocation contract', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Available commands:');
         expect(result.stderr).toBe('');
-        expectNoStoreCreation();
+        expectPureInvocationSideEffects();
     });
 
     it('a valid command may still create the store (control case)', async () => {

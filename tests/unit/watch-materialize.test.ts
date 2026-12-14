@@ -9,8 +9,12 @@ import {
     isWatchPathIgnored,
     ERR_WATCH_COPY_MODE_UNSUPPORTED,
 } from '../../packages/cli/src/lib/watch-shared';
-import { maybeMaterializeBuiltItems } from '../../packages/cli/src/lib/linkStep';
+import {
+    maybeMaterializeBuiltItems,
+    resolveMaterialization,
+} from '../../packages/cli/src/lib/linkStep';
 import type { MaterializationResolution } from '../../packages/cli/src/lib/linkStep';
+import { CliUsageError } from '../../packages/cli/src/lib/parser';
 import { NodeFileSystem } from '@pzstudio/platform-node';
 import {
     resolveBuildOutputPath,
@@ -39,9 +43,10 @@ describe('watch materialize helpers (dist-always amendment §7)', () => {
             expect(parseMaterializeFlag('copy')).toBe('copy');
         });
 
-        it('rejects none — never an enum value', () => {
+        it('rejects none — never an enum value, as a usage error (exit 2, d11-F8)', () => {
+            expect(() => parseMaterializeFlag('none')).toThrow(CliUsageError);
             expect(() => parseMaterializeFlag('none')).toThrow(
-                'Invalid --materialize value "none"',
+                "Invalid --materialize value 'none' (expected one of: symlink, copy).",
             );
         });
 
@@ -158,8 +163,6 @@ describe('watch materialize helpers (dist-always amendment §7)', () => {
         });
 
         it('keeps the deployment-root check inert when the root is outside the project', () => {
-            // An external deploy root never enters the loop check — but an
-            // IN-PROJECT source under the same watch must stay delivered.
             const external = path.resolve('C:/deploy-external');
             expect(
                 isWatchPathIgnored(
@@ -170,6 +173,82 @@ describe('watch materialize helpers (dist-always amendment §7)', () => {
                 ),
             ).toBe(false);
         });
+    });
+});
+
+describe('resolveMaterialization boundary gate (data safety)', () => {
+    it('refuses the project root itself as the deployment target', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj',
+        });
+        expect(r.action).toBe('skip');
+        expect(r.refused).toContain('the project root itself');
+        expect(r.refused).toContain('would write links or copies');
+        expect(r.mode).toBe('symlink');
+        expect(r.distRoot).toBe(path.resolve('C:/proj/dist'));
+    });
+
+    it('aliases the canonical dist root itself to a plain skip (healthy dist-model shape)', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj/dist',
+        });
+        expect(r.action).toBe('skip');
+        expect(r.refused).toBeUndefined();
+        expect(r.aliasDistRoot).toBe(true);
+    });
+
+    it('refuses anything strictly inside the canonical dist root', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj/dist/Workshop',
+        });
+        expect(r.action).toBe('skip');
+        expect(r.refused).toContain(
+            `build output root '${path.resolve('C:/proj/dist')}`,
+        );
+        expect(r.aliasDistRoot).toBeUndefined();
+    });
+
+    it('allows a dedicated target inside the project but outside dist', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj/deploy',
+        });
+        expect(r.action).toBe('materialize');
+        expect(r.refused).toBeUndefined();
+        expect(r.outDir).toBe('C:/proj/deploy');
+    });
+
+    it('allows a target outside the project entirely (the normal case)', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/Users/u/Zomboid/Workshop',
+        });
+        expect(r.action).toBe('materialize');
+        expect(r.refused).toBeUndefined();
+    });
+
+    it('--no-materialize wins over a refused target (no confusing refusal)', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj',
+            noMaterialize: true,
+        });
+        expect(r.action).toBe('skip');
+        expect(r.refused).toBeUndefined();
+    });
+
+    it('a refused copy-mode target keeps its resolved mode', () => {
+        const r = resolveMaterialization({
+            projectRoot: 'C:/proj',
+            effectiveOutdir: 'C:/proj/dist/Workshop',
+            projectMaterialize: 'copy',
+        });
+        expect(r.action).toBe('skip');
+        expect(r.refused).toBeDefined();
+        expect(r.mode).toBe('copy');
     });
 });
 
@@ -203,7 +282,6 @@ describe('maybeMaterializeBuiltItems symlink pre-pass (COPY_SLOT toggle, Batch B
             outdir: distRoot,
             mods: { my_mod: {} },
         } as unknown as IProjectConfig;
-        // The junction attach proves ownership against the dist marker.
         await writeOutputMarker(new NodeFileSystem(), {
             config,
             variant: 'main',

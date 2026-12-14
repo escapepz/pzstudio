@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'path';
 import { CliError } from '../errors';
 import { addHelp } from '../help';
+import { CliUsageError } from '../parser';
 import { registerCommand } from '../registry';
 import { info } from '../logger';
 import { extractFlag } from '../args';
@@ -12,22 +13,6 @@ import { resolveBuildOutputPath, type IProjectConfig } from '@pzstudio/core';
 // @ts-ignore - necessary because we can't reliably predict if typescript will resolve this outside src without structural errors in some configs
 import workshopVdfSchema from '../../../assets/workshop.vdf.schema.json';
 /* eslint-enable @typescript-eslint/ban-ts-comment */
-
-/**
- * `pzstudio workshop-vdf` — builds a SteamCMD workshop.vdf from a built
- * workshop item folder under the output root (dist model or legacy).
- *
- * Product boundary (owner, 2026-11-11): the command GENERATES the VDF and
- * PRINTS the exact steamcmd command line — it never launches steamcmd or
- * any third-party binary. The upload is the user's manual step.
- *
- * Ported 1:1 from the owner's zero-dependency prototype
- * (pzstudio-notes/workshop-vdf.mjs), with the dist-always defaults: the item
- * defaults to the built main item (`dist/<Item>`), the VDF defaults to
- * `dist/<Item>.workshop.vdf` — always OUTSIDE the item's `Contents/`
- * folder, which is what SteamCMD uploads — and the `contentfolder` is
- * always an ABSOLUTE path (SteamCMD rejects relative ones).
- */
 
 const PREVIEW_NAMES = [
     'preview.gif',
@@ -75,13 +60,6 @@ export interface WorkshopVdfResult {
     command: string;
 }
 
-/**
- * Validates the subset of JSON Schema draft-07 the workshop schema uses:
- * type, required, properties, pattern, enum, additionalProperties: false.
- * The vendored JSON's inferred type is far narrower than the validator's
- * walk needs, so the parameter is the structural subset instead of
- * `typeof workshopVdfSchema`.
- */
 interface JsonSchemaSubset {
     type?: string;
     required?: string[];
@@ -143,7 +121,6 @@ function validateSchema(
     return errors;
 }
 
-/** workshop.txt is `key=value` lines; `description=` repeats per line. */
 function parseWorkshopTxt(text: string): Record<string, string> {
     const meta: Record<string, string> = {};
     const description: string[] = [];
@@ -163,6 +140,11 @@ function resolveVisibility(raw: string, where: string): string {
     const key = String(raw).trim().toLowerCase();
     if (key in VISIBILITY_TO_CODE) return VISIBILITY_TO_CODE[key];
     if (/^[0-3]$/.test(key)) return key;
+    if (where === '--visibility') {
+        throw new CliUsageError(
+            `Invalid --visibility value '${raw}' (expected one of: public, friends (friends only, friends-only), private, unlisted, or 0-3).`,
+        );
+    }
     throw new CliError(
         `unknown visibility "${raw}" in ${where} (use: ${Object.keys(VISIBILITY_TO_CODE).join(', ')} or 0-3)`,
     );
@@ -176,12 +158,9 @@ async function findPreview(dir: string): Promise<string | null> {
     return null;
 }
 
-/** Mod IDs from the item's Contents/mods/<modId>/mod.info files — one item can ship several mods. */
 async function findModIds(itemDir: string): Promise<string[]> {
     const modsDir = join(itemDir, 'Contents', 'mods');
     const ids: string[] = [];
-    // The explicit Dirent<string> annotation sidesteps the @types/node
-    // overload that reads the no-encoding opts object as a Buffer request.
     let entries: Array<Dirent<string>>;
     try {
         entries = await fsp.readdir(modsDir, { withFileTypes: true });
@@ -199,7 +178,6 @@ async function findModIds(itemDir: string): Promise<string[]> {
     return ids;
 }
 
-/** SteamCMD rewrites publishedfileid into the vdf after the first upload. */
 async function existingPublishedId(outPath: string): Promise<string | null> {
     if (!existsSync(outPath)) return null;
     const text = await fsp.readFile(outPath, 'utf8');
@@ -207,7 +185,6 @@ async function existingPublishedId(outPath: string): Promise<string | null> {
     return m && m[1] !== '0' ? m[1] : null;
 }
 
-/** SteamCMD's own vdf serialization: raw newlines inside quoted values. */
 function vdfEscape(s: string): string {
     return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
@@ -223,11 +200,6 @@ function toVdf(obj: Record<string, string>, indent = 0): string {
     return lines.join('\n');
 }
 
-/**
- * Generates the workshop VDF for one built item. Pure I/O + validation;
- * never launches a process — the steamcmd command line is returned so the
- * caller can print it for the user to run by hand.
- */
 export async function generateWorkshopVdf(
     opts: WorkshopVdfOptions,
 ): Promise<WorkshopVdfResult> {
@@ -298,8 +270,6 @@ export async function generateWorkshopVdf(
             description === undefined ? footer : `${description}\n\n${footer}`;
     }
 
-    // ABSOLUTE contentfolder, resolved at generation time — SteamCMD does
-    // not accept relative paths (owner requirement, 2026-11-11).
     const contentfolder = resolve(contentDir);
     const json: WorkshopItemJson = {
         appid: opts.appid ?? DEFAULT_APP_ID,
@@ -344,11 +314,6 @@ export async function workshopVdfCmd(): Promise<void> {
     }
     const config = projectConfig as IProjectConfig;
 
-    // Dist-always: the item lives in the project's canonical dist root and
-    // the VDF is a sibling of the item dir there — a machine-local build
-    // artifact (absolute paths inside), never committed. The user's outdir
-    // (deployment target) is irrelevant to SteamCMD: the VDF's absolute
-    // contentfolder points at dist/<Item>/Contents.
     const distRoot = distRootOf(projectDir());
     const anchoredConfig = { ...config, outdir: distRoot };
     const itemFlag = extractFlag('item');
@@ -410,14 +375,14 @@ registerCommand({
         'Generate a SteamCMD workshop.vdf for a built item (prints the upload command).',
     silent: true,
     flags: [
-        { name: 'item' },
-        { name: 'out' },
-        { name: 'login' },
-        { name: 'id' },
-        { name: 'appid' },
-        { name: 'title' },
-        { name: 'visibility' },
-        { name: 'changenote' },
+        { name: 'item', takesValue: true },
+        { name: 'out', takesValue: true },
+        { name: 'login', takesValue: true },
+        { name: 'id', takesValue: true },
+        { name: 'appid', takesValue: true },
+        { name: 'title', takesValue: true },
+        { name: 'visibility', takesValue: true },
+        { name: 'changenote', takesValue: true },
     ],
     run: () => workshopVdfCmd(),
 });

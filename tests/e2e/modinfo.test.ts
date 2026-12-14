@@ -70,7 +70,6 @@ describe('modinfo command e2e', () => {
             fs.existsSync(path.join(workspace.dir, modId2, '42', 'mod.info')),
         ).toBe(true);
 
-        // Root level should NOT have mod.info
         expect(
             fs.existsSync(path.join(workspace.dir, modId1, 'mod.info')),
         ).toBe(false);
@@ -197,8 +196,6 @@ describe('modinfo command e2e', () => {
             }),
         );
 
-        // No folders created
-
         const result = await workspace.run('modinfo', ['generate']);
         workspace.assertSuccess(result);
 
@@ -223,8 +220,11 @@ describe('modinfo command e2e', () => {
         );
 
         const result = await workspace.run('modinfo', ['invalid']);
-        workspace.assertFailure(result);
-        workspace.assertStderr(result, 'Unknown modinfo action [invalid]');
+        workspace.assertFailure(result, 2);
+        workspace.assertStderr(
+            result,
+            "Unknown modinfo action 'invalid' (expected one of: generate)",
+        );
     });
 
     it('should honor build.modInfo: "skip"', async () => {
@@ -352,7 +352,6 @@ describe('modinfo command e2e', () => {
                     [modId]: {
                         name: 'Default Mod',
                         description: 'Desc',
-                        // build.modInfo omitted
                     },
                 },
             }),
@@ -389,7 +388,6 @@ describe('modinfo command e2e', () => {
                     [modId]: {
                         name: 'Forced Mod',
                         description: 'Desc',
-                        // build.modInfo omitted: default auto-if-missing
                     },
                 },
             }),

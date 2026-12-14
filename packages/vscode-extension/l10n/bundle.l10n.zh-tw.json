@@ -28,6 +28,8 @@
     "New value for '{0}' of mod '{1}' (array fields are comma-separated; clear the input to remove the field)": "模組 '{1}' 的 '{0}' 新值（陣列欄位以逗號分隔；清空輸入以移除該欄位）",
     "Build": "建置",
     "Clean": "清理",
+    "Delete": "刪除",
+    "Rename": "重新命名",
     "Run build for project '{0}'?\n\nBuilding while the game is running can leave the output in a broken state.": "要為專案 '{0}' 執行建置嗎？\n\n在遊戲執行中建置可能使輸出處於損壞狀態。",
     "Clean build output of project '{0}'?\n\nThis deletes the generated workshop output folder.": "要清理專案 '{0}' 的建置輸出嗎？\n\n這將刪除已產生的創意工坊輸出資料夾。",
     "Don't Ask Again": "不要再詢問",
@@ -65,5 +67,8 @@
     "Configure Mod": "編輯模組設定",
     "Show Details": "顯示詳細資訊",
     "First successful build with PZ Studio!": "使用 PZ Studio 首次建置成功！",
-    "See tips & updates": "查看提示與更新"
+    "See tips & updates": "查看提示與更新",
+    "PZStudio: project created.": "PZStudio: 專案已建立。",
+    "PZStudio: mod added.": "PZStudio: 模組已新增。",
+    "PZStudio: output cleaned.": "PZStudio: 輸出已清理。"
 }

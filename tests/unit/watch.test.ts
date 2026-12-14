@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,9 +7,77 @@ import {
     resolveWatchVariants,
     WATCH_DEBOUNCE_MS,
 } from '../../packages/cli/src/lib/watch-shared';
-import { createDevSync } from '../../packages/cli/src/lib/devsync';
-import { setProjectDir } from '../../packages/cli/src/lib/helper';
+import { createIgnoreMatcher } from '../../packages/core/src/execute';
+import {
+    createDevSync,
+    createDevSyncForEngine,
+} from '../../packages/cli/src/lib/devsync';
+import { watchCmd } from '../../packages/cli/src/lib/commands/watch';
+import * as logger from '../../packages/cli/src/lib/logger';
+import { hasFlag } from '../../packages/cli/src/lib/args';
+import {
+    projectDir,
+    resolveProjectConfig,
+    setProjectDir,
+} from '../../packages/cli/src/lib/helper';
+import { readGlobalConfig } from '../../packages/cli/src/lib/templateManager';
+import { createRequire } from 'node:module';
 import { createTempDir, deleteDir } from '../helpers/test-fixtures';
+
+vi.mock('../../packages/cli/src/lib/logger', async (importOriginal) => {
+    const actual =
+        await importOriginal<
+            typeof import('../../packages/cli/src/lib/logger')
+        >();
+    return {
+        ...actual,
+        info: vi.fn(),
+        verbose: vi.fn(),
+        warn: vi.fn(),
+    };
+});
+vi.mock('../../packages/cli/src/lib/args', async (importOriginal) => ({
+    ...(await importOriginal<
+        typeof import('../../packages/cli/src/lib/args')
+    >()),
+    hasFlag: vi.fn(),
+}));
+vi.mock('../../packages/cli/src/lib/helper', async (importOriginal) => {
+    const actual =
+        await importOriginal<
+            typeof import('../../packages/cli/src/lib/helper')
+        >();
+    return {
+        ...actual,
+        projectDir: vi.fn(),
+        resolveProjectConfig: vi.fn(),
+    };
+});
+vi.mock(
+    '../../packages/cli/src/lib/templateManager',
+    async (importOriginal) => {
+        const actual =
+            await importOriginal<
+                typeof import('../../packages/cli/src/lib/templateManager')
+            >();
+        return {
+            ...actual,
+            readGlobalConfig: vi.fn(),
+        };
+    },
+);
+vi.mock('../../packages/cli/src/lib/devsync', async (importOriginal) => {
+    const actual =
+        await importOriginal<
+            typeof import('../../packages/cli/src/lib/devsync')
+        >();
+    return {
+        ...actual,
+        createDevSyncForEngine: vi.fn(),
+    };
+});
+
+const nodeRequire = createRequire(path.join(process.cwd(), '/'));
 
 describe('resolveWatchVariants (pure)', () => {
     it('defaults to syncing both outputs', () => {
@@ -27,12 +95,34 @@ describe('resolveWatchVariants (pure)', () => {
             'development',
         ]);
     });
+
+    it('follows project.json build.target when no flag is given', () => {
+        expect(resolveWatchVariants({}, 'production')).toEqual(['main']);
+        expect(resolveWatchVariants({}, 'development')).toEqual([
+            'development',
+        ]);
+        expect(resolveWatchVariants({}, 'both')).toEqual([
+            'main',
+            'development',
+        ]);
+        expect(resolveWatchVariants({}, undefined)).toEqual([
+            'main',
+            'development',
+        ]);
+    });
+
+    it('lets target flags win over project.json build.target', () => {
+        expect(resolveWatchVariants({ both: true }, 'production')).toEqual([
+            'main',
+            'development',
+        ]);
+        expect(resolveWatchVariants({ production: true }, 'both')).toEqual([
+            'main',
+        ]);
+    });
 });
 
 describe('isWatchPathIgnored (pure)', () => {
-    // Virtual absolute paths built with the current platform's separator —
-    // hardcoded Windows-style strings would collapse into single segments
-    // on POSIX and make every target look "outside the project".
     const projectPath = path.join(os.tmpdir(), 'pzstudio-watch-proj');
     const outDir = path.join(projectPath, 'Output');
 
@@ -94,6 +184,37 @@ describe('isWatchPathIgnored (pure)', () => {
         ).toBe(false);
     });
 
+    it('keeps .gitignore rule files (re-baseline parity) while unrelated dot entries stay dropped', () => {
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'my_mod', '.gitignore'),
+            ),
+        ).toBe(false);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, '.gitignore'),
+            ),
+        ).toBe(false);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'my_mod', '.git', 'HEAD'),
+            ),
+        ).toBe(true);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'my_mod', 'media', '.gitignore.bak'),
+            ),
+        ).toBe(true);
+    });
+
     it('keeps normal project files', () => {
         expect(
             isWatchPathIgnored(
@@ -112,13 +233,6 @@ describe('isWatchPathIgnored (pure)', () => {
     });
 });
 
-/**
- * Containment invariants of the shared filter (doc 13 §3.1/§10-C): the
- * outdir rule fails OPEN for every configuration where the output root
- * contains or adjoins the project — the fail-open property is emergent
- * (the '..' guard and the empty-outRel no-op), so these gates pin it
- * against silent regressions of watch-shared.ts.
- */
 describe('isWatchPathIgnored — containment invariants (doc 13 §10-C)', () => {
     const parent = path.join(os.tmpdir(), 'pzstudio-watch-containment');
     const projectPath = path.join(parent, 'proj');
@@ -158,7 +272,6 @@ describe('isWatchPathIgnored — containment invariants (doc 13 §10-C)', () => 
     });
 
     it('similar path prefixes never falsely contain (case 5)', () => {
-        // A sibling of the project root whose name extends it.
         const siblingOut = path.join(parent, 'proj-out');
         expect(
             isWatchPathIgnored(
@@ -167,7 +280,6 @@ describe('isWatchPathIgnored — containment invariants (doc 13 §10-C)', () => 
                 path.join(projectPath, 'my_mod', 'a.lua'),
             ),
         ).toBe(false);
-        // A sibling segment inside the project.
         const innerSiblingOut = path.join(projectPath, 'my_mod2');
         expect(
             isWatchPathIgnored(
@@ -176,7 +288,6 @@ describe('isWatchPathIgnored — containment invariants (doc 13 §10-C)', () => 
                 path.join(projectPath, 'my_mod', 'a.lua'),
             ),
         ).toBe(false);
-        // The sibling subtree itself stays filtered (case 3 for that root).
         expect(
             isWatchPathIgnored(
                 projectPath,
@@ -211,6 +322,71 @@ describe('isWatchPathIgnored — containment invariants (doc 13 §10-C)', () => 
                 path.join(projectPath, 'my_mod', 'media', 'lua', 'x.lua'),
             ),
         ).toBe(false);
+    });
+});
+
+describe('isWatchPathIgnored — injected ignore matcher', () => {
+    const projectPath = path.join(os.tmpdir(), 'pzstudio-watch-rules');
+    const outDir = path.join(projectPath, 'dist');
+
+    it('drops a source path matching a root .gitignore rule (old callers unchanged)', () => {
+        const matcher = createIgnoreMatcher({
+            '': { pzstudio: null, git: ['scratch/**', '*.log'] },
+        }).isIgnored;
+        const target = path.join(projectPath, 'scratch', 'out.lua');
+        expect(isWatchPathIgnored(projectPath, outDir, target)).toBe(false);
+        expect(
+            isWatchPathIgnored(projectPath, outDir, target, undefined, matcher),
+        ).toBe(true);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'notes.log'),
+                undefined,
+                matcher,
+            ),
+        ).toBe(true);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'keep.lua'),
+                undefined,
+                matcher,
+            ),
+        ).toBe(false);
+    });
+
+    it('the output-root rail wins: dist events drop without consulting the rules, and dist/** never stretches into nested sources', () => {
+        const matcher = createIgnoreMatcher({
+            '': { pzstudio: null, git: ['dist/**'] },
+        }).isIgnored;
+        let consulted = 0;
+        const spy = (rel: string) => {
+            consulted += 1;
+            return matcher(rel);
+        };
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(outDir, 'My Title', 'x.lua'),
+                undefined,
+                spy,
+            ),
+        ).toBe(true);
+        expect(consulted).toBe(0);
+        expect(
+            isWatchPathIgnored(
+                projectPath,
+                outDir,
+                path.join(projectPath, 'my_mod', 'dist', 'x.lua'),
+                undefined,
+                spy,
+            ),
+        ).toBe(false);
+        expect(consulted).toBe(1);
     });
 });
 
@@ -270,8 +446,6 @@ describe('createDevSync (Node host integration)', () => {
         });
         await session.start(['main']);
 
-        // Dist-always: the session writes the project's canonical dist
-        // root; the configured outdir is a deployment target, untouched.
         const outFile = path.join(
             projectDir,
             'dist',
@@ -332,5 +506,136 @@ describe('createDevSync (Node host integration)', () => {
         expect(fs.readFileSync(mainOut, 'utf8')).toBe('print("v2")');
         expect(fs.readFileSync(devOut, 'utf8')).toBe('print("v2")');
         await session.stop();
+    });
+});
+
+describe('watchCmd — banner names the variant source', () => {
+    const project = {
+        workshop: {
+            title: 'Test Project',
+            visibility: 'public',
+            tags: [],
+        },
+        mods: { my_mod: { name: 'My Mod', description: 'A mod.' } },
+        excludes: [],
+    };
+
+    const configWith = (build?: Record<string, unknown>) =>
+        JSON.parse(JSON.stringify({ ...project, build })) as any;
+
+    const bannerLine = (): string | undefined =>
+        vi
+            .mocked(logger.info)
+            .mock.calls.map((call) => String(call[0]))
+            .find((message) => message.startsWith('Syncing'));
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(projectDir).mockReturnValue('/proj' as any);
+        vi.mocked(resolveProjectConfig).mockReturnValue(configWith());
+        vi.mocked(readGlobalConfig).mockReturnValue(undefined as any);
+        vi.mocked(hasFlag).mockReturnValue(false);
+        vi.mocked(createDevSyncForEngine).mockReturnValue({
+            start: vi.fn().mockRejectedValue(new Error('stop-after-banner')),
+            apply: vi.fn(),
+            stop: vi.fn().mockResolvedValue(undefined),
+        } as any);
+    });
+
+    it('names build.target as the variant source when config decided the variants', async () => {
+        vi.mocked(resolveProjectConfig).mockReturnValue(
+            configWith({ target: 'development' }),
+        );
+
+        await expect(watchCmd()).rejects.toThrow('stop-after-banner');
+
+        expect(bannerLine()).toBe(
+            "Syncing 'Test Project' (development — build.target) — press Ctrl+C to stop.",
+        );
+    });
+
+    it('omits the source suffix when a flag decided the variants', async () => {
+        vi.mocked(resolveProjectConfig).mockReturnValue(
+            configWith({ target: 'development' }),
+        );
+        vi.mocked(hasFlag).mockImplementation(
+            (name: string) => name === 'both',
+        );
+
+        await expect(watchCmd()).rejects.toThrow('stop-after-banner');
+
+        expect(bannerLine()).toBe(
+            "Syncing 'Test Project' (main + development) — press Ctrl+C to stop.",
+        );
+    });
+
+    it('keeps the banner byte-identical with no flag and no build.target', async () => {
+        await expect(watchCmd()).rejects.toThrow('stop-after-banner');
+
+        expect(bannerLine()).toBe(
+            "Syncing 'Test Project' (main + development) — press Ctrl+C to stop.",
+        );
+    });
+});
+
+describe('watchCmd — the stop line names the exit convention (d12-U4)', () => {
+    let subscribeSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(projectDir).mockReturnValue('/proj' as any);
+        vi.mocked(resolveProjectConfig).mockReturnValue({
+            workshop: { title: 'Test Project', visibility: 'public', tags: [] },
+            mods: { my_mod: { name: 'My Mod', description: 'A mod.' } },
+            excludes: [],
+        } as any);
+        vi.mocked(readGlobalConfig).mockReturnValue(undefined as any);
+        vi.mocked(hasFlag).mockReturnValue(false);
+        vi.mocked(createDevSyncForEngine).mockReturnValue({
+            start: vi.fn().mockResolvedValue(undefined),
+            apply: vi.fn().mockResolvedValue(undefined),
+            stop: vi.fn().mockResolvedValue(undefined),
+        } as any);
+        const watcher = nodeRequire('@parcel/watcher') as {
+            subscribe: (...args: any[]) => any;
+        };
+        subscribeSpy = vi.spyOn(watcher, 'subscribe').mockResolvedValue({
+            unsubscribe: vi.fn().mockResolvedValue(undefined),
+        } as any);
+    });
+
+    afterEach(() => {
+        subscribeSpy.mockRestore();
+    });
+
+    it('stops on SIGINT with exit 130 and says so in the stop line', async () => {
+        const previousExitCode = process.exitCode;
+        const baseline = process.listenerCount('SIGINT');
+        try {
+            const stopped = watchCmd();
+            const deadline = Date.now() + 5000;
+            while (process.listenerCount('SIGINT') <= baseline) {
+                if (Date.now() > deadline) {
+                    throw new Error(
+                        'watchCmd never installed its SIGINT handler',
+                    );
+                }
+                await new Promise((resolve) => setTimeout(resolve, 5));
+            }
+
+            process.emit('SIGINT');
+            await stopped;
+
+            expect(process.exitCode).toBe(130);
+            expect(
+                vi
+                    .mocked(logger.info)
+                    .mock.calls.map((call) => String(call[0])),
+            ).toContain(
+                'Development sync stopped. (exit 130 — Ctrl+C/SIGINT convention)',
+            );
+        } finally {
+            process.exitCode = previousExitCode;
+        }
     });
 });

@@ -24,7 +24,7 @@
     "config.build.target.enumDescriptions.production": "Haupt-Workshop-Ausgabe bauen (--production)",
     "config.build.target.enumDescriptions.development": "dev_branch-Workshop-Ausgabe bauen (--development)",
     "config.build.target.enumDescriptions.both": "Sowohl die Haupt- als auch die dev_branch-Workshop-Ausgabe bauen (--both).",
-    "config.confirmBeforeRun.description": "Vor Build oder Clean nach Bestätigung fragen (schützt vor Fehlklicks, während das Spiel die Ausgabe lädt).",
+    "config.confirmBeforeRun.description": "Vor Build, Clean, Löschen oder Umbenennen nach Bestätigung fragen (schützt vor Fehlklicks, während das Spiel die Ausgabe lädt).",
     "config.language.description": "Anzeigesprache der PZ-Studio-Benutzeroberfläche (Explorer-Baum, Eingabeaufforderungen und Benachrichtigungen). 'auto' folgt der Anzeigesprache von VS Code. Befehlstitel und Einstellungsbeschreibungen, die VS Code selbst anzeigt, folgen immer der Anzeigesprache von VS Code.",
     "command.new.title": "PZStudio: Neues Projekt",
     "command.add.title": "PZStudio: Mod hinzufügen",
@@ -47,5 +47,6 @@
     "config.newProject.defaultLocation.description": "Bevorzugter Standardordner für neue Projekte. Der New-Project-Auswahldialog beginnt hier; beim Abbrechen wird die Projekterstellung abgebrochen, ohne einen Ersatzordner auszuwählen.",
     "command.watch.title": "PZStudio: Entwicklungssynchronisierung umschalten",
     "command.doctor.title": "PZStudio: Diagnose ausführen",
+    "command.analyzeGameLog.title": "PZ Studio: Spielprotokoll analysieren",
     "command.openProjectJson.title": "PZStudio: project.json öffnen"
 }

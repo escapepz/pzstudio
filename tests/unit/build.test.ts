@@ -17,8 +17,6 @@ import {
 } from '../../packages/cli/src/lib/templateManager';
 import { hasFlag } from '../../packages/cli/src/lib/args';
 
-// The real helper implementation, outside the module mock: tests that mock
-// gatherPlanInput must restore the delegate so overrides cannot leak.
 const actualHelper = await vi.importActual<
     typeof import('../../packages/cli/src/lib/helper')
 >('../../packages/cli/src/lib/helper');
@@ -43,9 +41,6 @@ vi.mock('../../packages/cli/src/lib/helper', async (importOriginal) => {
         resolveProjectConfig: vi.fn(),
         resolveModInfoTargets: vi.fn(),
         readWorkshopDescriptionLines: vi.fn(),
-        // Delegates to the real implementation: most tests drive the real
-        // snapshot logic through the fs mocks; branch-folder scenarios
-        // override this mock with a hand-written plan input.
         gatherPlanInput: vi.fn(actual.gatherPlanInput),
     };
 });
@@ -60,15 +55,10 @@ describe('buildCmd', () => {
         },
         mods: { my_mod: { name: 'My Mod', description: 'A mod.' } },
         excludes: [],
-        // No deployment target: this suite exercises plan execution, and a
-        // configured outdir would run the real copy/junction materializer
-        // over a mocked fs (creating real artifacts at the resolved path).
     };
 
     beforeEach(() => {
         vi.clearAllMocks();
-        // mockReturnValue values set by branch-folder tests must not leak
-        // into the tests that drive the real snapshot logic.
         vi.mocked(gatherPlanInput).mockImplementation(
             actualHelper.gatherPlanInput,
         );
@@ -84,17 +74,14 @@ describe('buildCmd', () => {
         vi.mocked(readWorkshopDescriptionLines).mockReturnValue([] as any);
         vi.mocked(hasFlag).mockReturnValue(false as any);
 
-        // The mutation-route guard inspects route directories; the fs mock
-        // has no on-disk state, so every listing reports an empty (missing)
-        // directory — fresh-creation authorization, the first-build shape.
         vi.mocked(fs.readdirSync).mockReturnValue([] as any);
 
-        // Only workshop/preview.png exists in the project root (normalize
-        // separators: join() produces backslashes on Windows)
         vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-            return String(p)
-                .replace(/\\/g, '/')
-                .endsWith('/workshop/preview.png');
+            const normalized = String(p).replace(/\\/g, '/');
+            return (
+                normalized.endsWith('/workshop/preview.png') ||
+                /(^|\/)proj\/[^/]+$/.test(normalized)
+            );
         });
     });
 
@@ -103,10 +90,6 @@ describe('buildCmd', () => {
 
         await expect(buildCmd()).rejects.toThrow('No pzstudio project found.');
     });
-
-    // Mutually exclusive target flags (--production/--development/--both)
-    // are rejected by validateInvocation (CLI-1) before the handler runs;
-    // conflict pins live in tests/unit/args.test.ts.
 
     it('should plan and execute a main build by default', async () => {
         await buildCmd();
@@ -151,7 +134,6 @@ describe('buildCmd', () => {
 
         await buildCmd();
 
-        // One template copy: the dev output only
         const templateCopies = vi
             .mocked(scaffoldProject)
             .mock.calls.filter((call) => call[0] === '/templates/workshop');
@@ -190,8 +172,6 @@ describe('buildCmd', () => {
 
     it('should generate mod.info in branch folders from the source snapshot', async () => {
         vi.mocked(gatherPlanInput).mockReturnValue({
-            // Dist-always: hand-written plan inputs must carry the anchored
-            // dist output root, exactly what the real gatherPlanInput does.
             config: {
                 ...JSON.parse(JSON.stringify(project)),
                 outdir: distRootOf('/proj'),
@@ -219,8 +199,6 @@ describe('buildCmd', () => {
 
     it('should skip mod.info generation when the snapshot says it exists', async () => {
         vi.mocked(gatherPlanInput).mockReturnValue({
-            // Dist-always: anchored dist output root, as the real
-            // gatherPlanInput produces.
             config: {
                 ...JSON.parse(JSON.stringify(project)),
                 outdir: distRootOf('/proj'),
@@ -263,6 +241,7 @@ describe('buildCmd', () => {
             const normalized = String(p).replace(/\\/g, '/');
             return (
                 normalized.endsWith('/workshop/preview.png') ||
+                normalized.endsWith('/proj/my_mod') ||
                 normalized.endsWith('/my_mod/mod.info')
             );
         });
@@ -289,6 +268,7 @@ describe('buildCmd', () => {
             const normalized = String(p).replace(/\\/g, '/');
             return (
                 normalized.endsWith('/workshop/preview.png') ||
+                normalized.endsWith('/proj/my_mod') ||
                 normalized.endsWith('/my_mod/mod.info')
             );
         });
@@ -330,7 +310,6 @@ describe('buildCmd', () => {
 
         await buildCmd();
 
-        // Nothing may touch the output: the previous build must survive.
         expect(fs.rmSync).not.toHaveBeenCalled();
         expect(fs.mkdirSync).not.toHaveBeenCalled();
         expect(scaffoldProject).not.toHaveBeenCalled();
@@ -473,7 +452,6 @@ describe('buildCmd', () => {
     });
 
     it('should still build the dev output when the main output is locked', async () => {
-        // First rmSync call is the main variant's removeDir: simulate a lock.
         vi.mocked(fs.rmSync).mockImplementationOnce(() => {
             const e = new Error('not empty') as NodeJS.ErrnoException;
             e.code = 'ENOTEMPTY';
@@ -487,7 +465,6 @@ describe('buildCmd', () => {
             `Cannot delete '${distRootOf('/proj').replace(/\\/g, '/')}/Test Project' — the folder is in use by another program`,
         );
 
-        // The dev variant was still planned and executed.
         expect(fs.writeFileSync).toHaveBeenCalledWith(
             expect.stringMatching(/dev_branch\/workshop\.txt$/),
             expect.anything(),
@@ -495,10 +472,6 @@ describe('buildCmd', () => {
     });
 
     it('does not print the first-build URL when not standalone', async () => {
-        // markStandaloneBin() fires only in the bin entry (index.ts), so an
-        // in-process buildCmd() run (tests, API hosts, the extension) keeps
-        // the standalone gate OFF: the first-build URL print must neither
-        // run nor consume the marker file.
         await buildCmd();
 
         const infoLines = vi
@@ -507,10 +480,6 @@ describe('buildCmd', () => {
             .join('\n');
         expect(infoLines).not.toContain('escapepz.github.io');
 
-        // No marker write may even be attempted through fs, and the fake
-        // home's real disk (vitest.setup.ts) holds no marker either —
-        // fs is module-mocked here, so the disk check goes through the
-        // actual fs.
         expect(
             vi
                 .mocked(fs.writeFileSync)
@@ -526,5 +495,151 @@ describe('buildCmd', () => {
                 join(fakeHome, '.pzstudio', '.first-build-url-shown'),
             ),
         ).toBe(false);
+    });
+
+    describe('json envelope (d11-F1)', () => {
+        const jsonEnvelopes = (): any[] =>
+            logger.log.mock.calls
+                .map((call) => String(call[0]))
+                .filter((t) => t.trim().startsWith('{'))
+                .map((t) => JSON.parse(t));
+
+        it('build --json: one envelope with the items built + timing (d11-F1)', async () => {
+            vi.mocked(hasFlag).mockImplementation(
+                (name: string) => name === 'json',
+            );
+
+            await buildCmd();
+
+            const envelopes = jsonEnvelopes();
+            expect(envelopes).toHaveLength(1);
+            const envelope = envelopes[0];
+            expect(envelope.schemaVersion).toBe(1);
+            expect(envelope.command).toBe('build');
+            expect(envelope.result.items).toEqual([
+                { name: 'Test Project', variant: 'main' },
+            ]);
+            expect(typeof envelope.result.durationMs).toBe('number');
+        });
+
+        it('non-json build keeps stdout empty (human lines are stderr) (d11-F1 pin)', async () => {
+            await buildCmd();
+
+            expect(logger.log).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('missing mod folder pre-check (d13-U3)', () => {
+        const threeModProject = {
+            workshop: {
+                id: 12345,
+                title: 'Test Project',
+                visibility: 'public',
+                tags: [],
+            },
+            mods: {
+                mod_ok1: { name: 'Ok One', description: 'd' },
+                mod_broken: { name: 'Broken', description: 'd' },
+                mod_ok2: { name: 'Ok Two', description: 'd' },
+            },
+            excludes: [],
+        };
+
+        beforeEach(() => {
+            vi.mocked(resolveProjectConfig).mockImplementation(
+                () => JSON.parse(JSON.stringify(threeModProject)) as any,
+            );
+            vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+                const normalized = String(p).replace(/\\/g, '/');
+                return (
+                    normalized.endsWith('/workshop/preview.png') ||
+                    normalized.endsWith('/proj/mod_ok1') ||
+                    normalized.endsWith('/proj/mod_ok2')
+                );
+            });
+        });
+
+        it('names the missing mod and still copies the survivors (--both)', async () => {
+            vi.mocked(hasFlag).mockImplementation(
+                (name: string) => name === 'both',
+            );
+
+            await expect(buildCmd()).rejects.toThrow(
+                /mod mod_broken is missing on disk/,
+            );
+
+            expect(logger.error).toHaveBeenCalledTimes(2);
+            for (const call of vi.mocked(logger.error).mock.calls) {
+                expect((call[0] as Error).message).toMatch(
+                    /^mod mod_broken is missing on disk: /,
+                );
+            }
+
+            const copiedFroms = vi
+                .mocked(scaffoldProject)
+                .mock.calls.map((call) => String(call[0]));
+            expect(copiedFroms.some((from) => from.endsWith('mod_ok1'))).toBe(
+                true,
+            );
+            expect(copiedFroms.some((from) => from.endsWith('mod_ok2'))).toBe(
+                true,
+            );
+            expect(
+                copiedFroms.some((from) => from.endsWith('mod_broken')),
+            ).toBe(false);
+
+            const infoLines = vi
+                .mocked(logger.info)
+                .mock.calls.map((call) => String(call[0]));
+            expect(infoLines).toContain(
+                'Build summary (main): 2 ok, 1 failed (mod_broken: missing on disk)',
+            );
+            expect(infoLines).toContain(
+                'Build summary (dev_branch): 2 ok, 1 failed (mod_broken: missing on disk)',
+            );
+        });
+
+        it('adds no summary line to a single-variant build (d13-U3 aggregate-only)', async () => {
+            vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+                const normalized = String(p).replace(/\\/g, '/');
+                return (
+                    normalized.endsWith('/workshop/preview.png') ||
+                    /(^|\/)proj\/[^/]+$/.test(normalized)
+                );
+            });
+
+            await buildCmd();
+
+            const infoLines = vi
+                .mocked(logger.info)
+                .mock.calls.map((call) => String(call[0]));
+            expect(
+                infoLines.some((line) => line.includes('Build summary')),
+            ).toBe(false);
+            expect(logger.error).not.toHaveBeenCalled();
+        });
+
+        it('summarizes a healthy aggregate build with zero failures (d13-U3)', async () => {
+            vi.mocked(hasFlag).mockImplementation(
+                (name: string) => name === 'both',
+            );
+            vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+                const normalized = String(p).replace(/\\/g, '/');
+                return (
+                    normalized.endsWith('/workshop/preview.png') ||
+                    /(^|\/)proj\/[^/]+$/.test(normalized)
+                );
+            });
+
+            await buildCmd();
+
+            const infoLines = vi
+                .mocked(logger.info)
+                .mock.calls.map((call) => String(call[0]));
+            expect(infoLines).toContain('Build summary (main): 3 ok, 0 failed');
+            expect(infoLines).toContain(
+                'Build summary (dev_branch): 3 ok, 0 failed',
+            );
+        });
     });
 });

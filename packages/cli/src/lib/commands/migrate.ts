@@ -1,13 +1,15 @@
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
-import { info, log, verbose } from '../logger';
+import { info, log, verbose, warn } from '../logger';
+import { hasFlag } from '../args';
+import { printJsonEnvelope } from '../json';
 import {
     updateProjectConfig,
     findProjectDir,
     resolveModInfoTargets,
     migrationHostOptions,
 } from '../helper';
-import { migration } from '@pzstudio/core';
+import { migration, validateProject, ValidationContext } from '@pzstudio/core';
 import { writeGlobalConfig, getConfigPath } from '../templateManager';
 import { existsSync, readFileSync } from 'fs';
 import path, { join } from 'path';
@@ -15,16 +17,22 @@ import path, { join } from 'path';
 addHelp(
     'migrate',
     `Upgrade legacy project.json and config.json files to the current shape without losing unknown fields.
-    
-    Usage:
-        pzstudio migrate`,
+
+    Usages:
+        pzstudio migrate          - Upgrade legacy file shapes.
+        pzstudio migrate --json   - Print a machine-readable envelope instead.`,
 );
 
-/**
- * Handles the migrate command.
- */
+const REQUIRED_MOD_INFO_FIELDS = ['name', 'description'] as const;
+
 export async function migrateCmd() {
-    log('\nChecking for legacy file shapes...\n');
+    const json = hasFlag('json');
+    if (!json) {
+        log('\nChecking for legacy file shapes...\n');
+    }
+    let configMigrated = false;
+    let projectMigrated = false;
+    let syncedModInfoFiles = 0;
 
     const readConfigJsonOrEmpty = (filePath: string) => {
         const content = readFileSync(filePath, 'utf8');
@@ -38,8 +46,6 @@ export async function migrateCmd() {
         }
     };
 
-    // An empty project.json is NOT a valid project config (unlike an empty
-    // config.json), so it must fail loudly instead of parsing as {}.
     const readProjectJsonStrict = (filePath: string) => {
         const content = readFileSync(filePath, 'utf8');
         try {
@@ -52,7 +58,6 @@ export async function migrateCmd() {
         }
     };
 
-    // 1. Migrate config.json
     const configPath = getConfigPath();
     const config = existsSync(configPath)
         ? readConfigJsonOrEmpty(configPath)
@@ -65,13 +70,12 @@ export async function migrateCmd() {
             migrationHostOptions(),
         );
         writeGlobalConfig(upgradedConfig);
+        configMigrated = true;
         info('  → config.json upgraded successfully.');
-    } else {
+    } else if (!json) {
         log('- config.json is already up to date.');
     }
 
-    // 2. Migrate project.json (if it exists). Non-throwing discovery: the
-    // migrate contract is to work outside a project (global config only).
     const projectRoot = findProjectDir();
     const projectPath = projectRoot
         ? join(projectRoot, 'project.json')
@@ -83,14 +87,18 @@ export async function migrateCmd() {
 
     if (project) {
         let projectModified = false;
+        let wasUpgraded = false;
         const projectCheck = migration.checkProject(project);
         if (projectCheck.needsMigration) {
             info(`- Migrating project.json: ${projectCheck.reason}`);
-            project = migration.upgradeProject(project);
+            project = migration.upgradeProject(project, {
+                onNotice: (message, level) =>
+                    level === 'warn' ? warn(message) : info(`- ${message}`),
+            });
+            wasUpgraded = true;
             projectModified = true;
         }
 
-        // 3. Migrate mod.info files into project.json
         const mods = project.mods || {};
         for (const modId in mods) {
             const rootModInfoPath = join(projectRoot!, modId, 'mod.info');
@@ -99,7 +107,6 @@ export async function migrateCmd() {
             if (existsSync(rootModInfoPath)) {
                 modInfoFiles.push(rootModInfoPath);
             } else {
-                // Check Build 42 branch folders
                 const targets = resolveModInfoTargets(modId, projectRoot);
                 for (const targetDir of targets) {
                     const branchModInfoPath = join(targetDir, 'mod.info');
@@ -119,12 +126,12 @@ export async function migrateCmd() {
                 const modConfig = project.mods[modId];
                 let modModified = false;
 
-                // Sync fields from mod.info to project.json if missing or different
                 for (const key in parsedModInfo) {
-                    if (key === 'id') continue; // Don't sync ID as it's the key in project.json
+                    if (key === 'id') continue;
 
                     const value = (parsedModInfo as any)[key];
-                    if (modConfig[key] === undefined) {
+                    const existing = (modConfig as any)[key];
+                    if (existing === undefined || existing === '') {
                         verbose(
                             `  + Importing '${key}' from mod.info into project.json`,
                         );
@@ -133,15 +140,23 @@ export async function migrateCmd() {
                     }
                 }
 
+                const missingRequired = REQUIRED_MOD_INFO_FIELDS.filter(
+                    (field) => (parsedModInfo as any)[field] === undefined,
+                );
+                if (missingRequired.length > 0) {
+                    warn(
+                        `Legacy mod.info at '${modInfoPath}' is missing required field(s): ${missingRequired.join(', ')}. Fix the file and run 'pzstudio migrate' again.`,
+                    );
+                }
+
                 if (modModified) {
                     info(
                         `- Synced data from ${modId}/${modInfoFiles.length > 1 ? path.basename(path.dirname(modInfoPath)) + '/' : ''}mod.info into project.json`,
                     );
+                    syncedModInfoFiles += 1;
                     projectModified = true;
                 }
 
-                // If we found one and synced, we can skip other branch folders for the same mod
-                // since they are expected to be identical.
                 if (modModified) break;
             }
         }
@@ -149,18 +164,43 @@ export async function migrateCmd() {
         if (projectModified) {
             updateProjectConfig(projectPath, project, true);
             info('  → project.json upgraded and synced successfully.');
-        } else {
+        } else if (!json) {
             log('- project.json is already up to date.');
         }
-    } else {
+        projectMigrated = projectModified;
+
+        if (wasUpgraded) {
+            const context = new ValidationContext(path.basename(projectPath));
+            validateProject(project, context);
+            if (context.hasErrors()) {
+                warn(
+                    `Migrated project.json still fails validation: ${context
+                        .getErrors()
+                        .map((error) => `${error.location} — ${error.problem}`)
+                        .join(
+                            '; ',
+                        )}. Edit project.json manually or re-run with a numeric id — other commands will keep rejecting this project until it validates.`,
+                );
+            }
+        }
+    } else if (!json) {
         log('- No project.json found.');
     }
 
     info('\nMigration complete.');
+
+    if (json) {
+        printJsonEnvelope('migrate', {
+            configMigrated,
+            projectMigrated,
+            syncedModInfoFiles,
+        });
+    }
 }
 
 registerCommand({
     name: 'migrate',
     summary: 'Upgrade legacy config.json and project.json files.',
+    flags: [{ name: 'json' }],
     run: () => migrateCmd(),
 });

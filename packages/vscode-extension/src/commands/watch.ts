@@ -1,30 +1,22 @@
 import * as vscode from 'vscode';
 import { t } from '../util/l10n';
 import { resolveProjectDirResult, warnNoProject } from '../util/project';
-import { DevSyncController } from '../util/devsync';
+import { DevSyncManager, type DevSyncState } from '../util/devSyncState';
 
-/**
- * Palette toggle for the Development Sync Engine. Starting resolves the
- * project like every other command (tree context does not exist on a
- * palette run) and hands the folder to the controller; the controller keeps
- * running across command invocations until toggled off.
- */
 export function registerWatchCommand(
-    controller: DevSyncController,
+    manager: DevSyncManager,
 ): vscode.Disposable {
     return vscode.commands.registerCommand('pzstudio.watch', async () => {
-        if (controller.active) {
-            await controller.stop();
-            vscode.window.showInformationMessage(
-                t('PZStudio: development sync stopped.'),
-            );
+        const phase = manager.state.phase;
+        if (phase !== 'idle') {
+            if (phase === 'stopping') {
+                return;
+            }
+            await manager.stop();
             return;
         }
 
         const action = 'start the development sync in';
-        // A dismissed picker aborts silently while a project-less workspace
-        // gets the no-project warning — resolveProjectDir's undefined
-        // conflates the two (spec §9, UX-02).
         const resolution = await resolveProjectDirResult(action);
         if (resolution.status === 'cancelled') {
             return;
@@ -34,12 +26,11 @@ export function registerWatchCommand(
             return;
         }
         const dir = resolution.dir;
+        if (manager.state.phase !== 'idle') {
+            return;
+        }
         const projectName = dir.path.split('/').pop() ?? dir.fsPath;
         try {
-            // The initial full build of both outputs runs in here (UX-06):
-            // the window stays up until controller.start settles and closes
-            // on its own — no invented percentage, no cancellation (startup
-            // interruption has no safe protocol).
             await vscode.window.withProgress(
                 {
                     location: vscode.ProgressLocation.Notification,
@@ -49,13 +40,9 @@ export function registerWatchCommand(
                     ),
                     cancellable: false,
                 },
-                () => controller.start(dir.fsPath),
+                () => manager.start(dir.fsPath),
             );
         } catch (e) {
-            // The controller already logged the reason into the output
-            // channel and cleaned up its half-start; one deliberate
-            // notification here replaces the generic host error the raw
-            // rethrow used to surface. No success signal on this path.
             vscode.window.showErrorMessage(
                 t(
                     "PZStudio: development sync failed to start for '{0}': {1} — see the PZ Studio output for details.",
@@ -65,11 +52,63 @@ export function registerWatchCommand(
             );
             return;
         }
-        vscode.window.showInformationMessage(
-            t(
-                "PZStudio: development sync started for '{0}' — run the command again to stop.",
-                projectName,
-            ),
-        );
     });
+}
+
+export function registerDevSyncStatusBar(
+    manager: DevSyncManager,
+): vscode.Disposable {
+    const item = vscode.window.createStatusBarItem(
+        vscode.StatusBarAlignment.Left,
+    );
+    item.command = 'pzstudio.watch';
+
+    const runTitle = (state: DevSyncState): string =>
+        state.projectTitle ??
+        state.projectDir?.split(/[\\/]/).filter(Boolean).pop() ??
+        state.projectDir ??
+        '';
+
+    const render = (state: DevSyncState): void => {
+        if (state.phase === 'idle') {
+            item.text = `$(circle-slash) ${t('DevSync off')}`;
+            item.tooltip = state.lastError
+                ? t(
+                      'PZStudio: development sync is off. Last start failed: {0}',
+                      state.lastError,
+                  )
+                : t('PZStudio: development sync is off.');
+            item.color = new vscode.ThemeColor('descriptionForeground');
+            return;
+        }
+        const title = runTitle(state);
+        item.color = undefined;
+        item.text = `$(sync~spin) ${t('DevSync: {0}', title)}`;
+        if (state.phase === 'syncing') {
+            item.tooltip = t(
+                "PZStudio: development sync running for '{0}' — click to stop.",
+                title,
+            );
+        } else if (state.phase === 'starting') {
+            item.tooltip = t(
+                "PZStudio: development sync for '{0}' is starting…",
+                title,
+            );
+        } else {
+            item.tooltip = t(
+                "PZStudio: development sync for '{0}' is stopping…",
+                title,
+            );
+        }
+    };
+
+    render(manager.state);
+    const subscription = manager.onDidChange(render);
+    item.show();
+    return {
+        dispose(): void {
+            subscription.dispose();
+            item.dispose();
+        },
+    };
 }

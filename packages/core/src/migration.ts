@@ -1,4 +1,6 @@
-import { IProjectConfig, IModConfig } from './project';
+import { IProjectConfig, IModConfig, WorkshopVisibility } from './project';
+import { PROJECT_SCHEMA_VERSION } from './schema-version';
+import { guards } from './validation';
 import { DEFAULT_TEMPLATES } from './constants';
 import { parseModInfoText } from './modInfoParser';
 
@@ -24,28 +26,88 @@ export interface MigrationResult {
 }
 
 /**
+ * Options for upgradeProject. Core never prints: decisions the host should
+ * surface (a moved root field, a kept deprecated field) travel out through
+ * this sink — the CLI migrate command prints them on stderr, the in-memory
+ * loader warns, the engine chain records them in MigratedProject.migrations.
+ */
+export interface MigrationUpgradeOptions {
+    onNotice?: (message: string, level: 'info' | 'warn') => void;
+}
+
+/**
+ * The current workshop.visibility enum. Validation rejects anything else,
+ * so the migration must produce one of these values.
+ */
+const VISIBILITY_VALUES: WorkshopVisibility[] = [
+    'public',
+    'friendsOnly',
+    'private',
+    'unlisted',
+];
+
+/**
+ * Legacy workshop.visibility vocabulary mapped onto the current enum.
+ * Versionless (v1) projects predate the field entirely; the numeric codes
+ * and the "friends" spellings are the Steam visibility vocabulary the
+ * rest of the toolchain (workshop.txt/vdf) has always accepted. Values
+ * outside this table fall back to the safe default 'unlisted' — the same
+ * default the project template ships — so a migrated file always
+ * validates instead of stranding the user on workshop visibility.
+ */
+const LEGACY_VISIBILITY_MAP: Record<string, WorkshopVisibility> = {
+    '0': 'public',
+    '1': 'friendsOnly',
+    '2': 'private',
+    '3': 'unlisted',
+    friends: 'friendsOnly',
+    'friends only': 'friendsOnly',
+    'friends-only': 'friendsOnly',
+};
+
+const DEFAULT_VISIBILITY: WorkshopVisibility = 'unlisted';
+
+/**
+ * Normalizes a legacy workshop.visibility value onto the current enum:
+ * already-valid values pass through, known legacy vocabulary maps
+ * faithfully, anything unknown (including a missing field) takes the
+ * documented safe default 'unlisted'.
+ */
+function normalizeVisibility(value: unknown): WorkshopVisibility {
+    if (VISIBILITY_VALUES.includes(value as WorkshopVisibility)) {
+        return value as WorkshopVisibility;
+    }
+    const key =
+        typeof value === 'number' || typeof value === 'string'
+            ? String(value)
+            : '';
+    return LEGACY_VISIBILITY_MAP[key] ?? DEFAULT_VISIBILITY;
+}
+
+/**
+ * The placeholder a legacy mod without a description migrates to. The
+ * empty string is the toolchain's established placeholder: validation
+ * accepts it and the migrate command's mod.info sync claims it (d08-B4).
+ */
+const DEFAULT_MOD_DESCRIPTION = '';
+
+/**
  * Helpers for detecting and upgrading legacy file shapes.
  */
 export const migration = {
-    /**
-     * Detects if a project.json needs migration.
-     */
     checkProject: (config: any): MigrationResult => {
         const issues: string[] = [];
 
-        // Legacy: deprecated root fields
         if ('title' in config) issues.push('root "title" is deprecated');
-        if ('authors' in config) issues.push('root "authors" is deprecated');
+        if ('authors' in config)
+            issues.push(
+                'root "authors" is deprecated (move the values to the mod-level "author" field)',
+            );
         if ('id' in config) issues.push('root "id" is deprecated');
 
-        // Legacy: workshop.excludes has moved to root excludes
         if (config.workshop && 'excludes' in config.workshop) {
             issues.push('"workshop.excludes" has moved to root');
         }
-
-        // Legacy: IWorshopConfig vs IWorkshopConfig (typo in code but might exist in JSON if we strict-check)
-        // Actually the typo is in the code's interface name, not necessarily the JSON key.
-        // But data-model says "IWorshopConfig rename and WorkshopTags sync".
 
         if (issues.length > 0) {
             return {
@@ -57,30 +119,59 @@ export const migration = {
         return { needsMigration: false };
     },
 
-    /**
-     * Upgrades a project.json to the current shape.
-     */
-    upgradeProject: (config: any): IProjectConfig => {
+    upgradeProject: (
+        config: any,
+        options: MigrationUpgradeOptions = {},
+    ): IProjectConfig => {
         const upgraded = JSON.parse(JSON.stringify(config));
 
         if (!upgraded.workshop) upgraded.workshop = {};
 
-        // Migrate root id to workshop.id
         if ('id' in upgraded && upgraded.workshop.id === undefined) {
             upgraded.workshop.id = upgraded.id;
         }
         delete upgraded.id;
 
-        // Migrate root title to workshop.title
         if ('title' in upgraded && upgraded.workshop.title === undefined) {
             upgraded.workshop.title = upgraded.title;
         }
         delete upgraded.title;
 
-        // Migrate root authors (not kept in workshop, but we remove it)
-        delete upgraded.authors;
+        if ('authors' in upgraded) {
+            const authors = upgraded.authors;
+            const modIds =
+                upgraded.mods && typeof upgraded.mods === 'object'
+                    ? Object.keys(upgraded.mods)
+                    : [];
+            const onlyMod =
+                modIds.length === 1 ? upgraded.mods[modIds[0]] : undefined;
+            const movableShape =
+                typeof authors === 'string' ||
+                (Array.isArray(authors) &&
+                    authors.every((entry: any) => typeof entry === 'string'));
 
-        // Migrate workshop.excludes to root excludes
+            if (
+                onlyMod &&
+                typeof onlyMod === 'object' &&
+                onlyMod.author === undefined &&
+                movableShape
+            ) {
+                onlyMod.author = Array.isArray(authors)
+                    ? authors.join(', ')
+                    : authors;
+                delete upgraded.authors;
+                options.onNotice?.(
+                    `moved root authors to mod '${modIds[0]}'`,
+                    'info',
+                );
+            } else {
+                options.onNotice?.(
+                    'kept deprecated root "authors" in place — move the values to a mod-level "author" field and remove the root field',
+                    'warn',
+                );
+            }
+        }
+
         if (upgraded.workshop.excludes !== undefined) {
             if (
                 upgraded.excludes === undefined ||
@@ -103,20 +194,31 @@ export const migration = {
             upgraded.excludes = [];
         }
 
+        if (guards.isObject(upgraded.workshop)) {
+            upgraded.workshop.visibility = normalizeVisibility(
+                upgraded.workshop.visibility,
+            );
+            if (!guards.isArray(upgraded.workshop.tags)) {
+                upgraded.workshop.tags = [];
+            }
+        }
+
+        if (guards.isObject(upgraded.mods)) {
+            for (const modId of Object.keys(upgraded.mods)) {
+                const mod = upgraded.mods[modId];
+                if (guards.isObject(mod) && mod.description === undefined) {
+                    mod.description = DEFAULT_MOD_DESCRIPTION;
+                }
+            }
+        }
+
         delete upgraded.useSymlinks;
+
+        upgraded.schemaVersion = PROJECT_SCHEMA_VERSION;
 
         return upgraded as IProjectConfig;
     },
 
-    /**
-     * Detects if config.json needs migration.
-     *
-     * Dist-always amendment (2026-11-12): `outdir` is no longer a required
-     * field — an unconfigured global config is a legitimate pure-build
-     * state, never a migration trigger. A missing outdir on a config that
-     * needs migration for OTHER reasons still gets the v1→v2 stamp in
-     * upgradeConfig (the migrating user keeps their Workshop target).
-     */
     checkConfig: (config: any): MigrationResult => {
         const issues: string[] = [];
         if (config.useSymlinks === undefined)
@@ -135,10 +237,6 @@ export const migration = {
         return { needsMigration: false };
     },
 
-    /**
-     * Upgrades config.json to the current shape. Pure: the legacy backup
-     * read and the platform default outdir come in through hostOptions.
-     */
     upgradeConfig: (
         config: any,
         hostOptions: MigrationHostOptions = {},
@@ -165,9 +263,7 @@ export const migration = {
             try {
                 const backup = hostOptions.readBackupOutdir?.();
                 if (backup) upgraded.outdir = backup;
-            } catch {
-                // Fall through
-            }
+            } catch {}
             if (!upgraded.outdir && hostOptions.defaultOutdir) {
                 upgraded.outdir = hostOptions.defaultOutdir;
             }
@@ -176,9 +272,6 @@ export const migration = {
         return upgraded;
     },
 
-    /**
-     * Upgrades mod.info content.
-     */
     upgradeModInfo: (content: string): string => {
         const lines = content
             .split('\n')
@@ -195,7 +288,6 @@ export const migration = {
             }
         });
 
-        // Ensure required fields
         if (!map.has('id')) map.set('id', 'new_mod');
         if (!map.has('name')) map.set('name', 'New Mod');
         if (!map.has('description'))
@@ -205,10 +297,6 @@ export const migration = {
             .map(([k, v]) => `${k}=${v}`)
             .join('\n');
     },
-    /**
-     * Parses mod.info content into a partial IModConfig.
-     * Delegates to the shared parser in modInfoParser.ts.
-     */
     parseModInfo: (content: string): Partial<IModConfig> & { id?: string } =>
         parseModInfoText(content),
 };

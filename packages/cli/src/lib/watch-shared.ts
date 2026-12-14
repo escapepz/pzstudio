@@ -1,48 +1,30 @@
-/**
- * Pure watch helpers shared by the CLI watch command, the api surface and
- * the tests. Kept free of any watcher library import so hosts that consume
- * the api (the esbuild-bundled extension) never pull a native watcher into
- * their bundle — each host wires its own watcher and only borrows the
- * decision logic from here.
- */
 import { relative, sep } from 'path';
-import type { BuildVariant, MaterializeMode } from '@pzstudio/core';
+import type {
+    BuildVariant,
+    MaterializeMode,
+    ProjectBuildTarget,
+} from '@pzstudio/core';
 import { CliError } from './errors';
+import { CliUsageError } from './parser';
 import type { MaterializationResolution } from './linkStep';
 
-/** How long file-system events are collected before one sync pass runs. */
 export const WATCH_DEBOUNCE_MS = 300;
 
-/** Watch refuses copy-mode deployment — never silently forced to symlink. */
 export const ERR_WATCH_COPY_MODE_UNSUPPORTED =
     'ERR_WATCH_COPY_MODE_UNSUPPORTED';
 
-/**
- * Parses the shared `--materialize=<symlink|copy>` value flag. `undefined`
- * passes through (no per-invocation override); anything else is a usage
- * error naming the flag. Shared by build and watch.
- */
 export function parseMaterializeFlag(
     raw: string | undefined,
 ): MaterializeMode | undefined {
     if (raw === undefined) return undefined;
     if (raw !== 'symlink' && raw !== 'copy') {
-        throw new CliError(`Invalid --materialize value "${raw}".`, {
-            tryHint:
-                'Use --materialize=symlink (junction, default) or --materialize=copy (reconciled real copy).',
-        });
+        throw new CliUsageError(
+            `Invalid --materialize value '${raw}' (expected one of: symlink, copy).`,
+        );
     }
     return raw;
 }
 
-/**
- * Fail fast: `watch` refuses to start when a deployment target exists and
- * the effective materialize mode is 'copy' (expert contract, 2026-11-12
- * decision 3). A debounced full reconcile after every watched change is
- * heavy and maximizes Windows file-lock collisions while the game runs,
- * and silently forcing 'symlink' would override explicit user config —
- * so the command refuses instead. 'skip' and 'symlink' pass through.
- */
 export function assertWatchMaterializable(
     materialization: MaterializationResolution,
 ): void {
@@ -62,15 +44,6 @@ export function assertWatchMaterializable(
     );
 }
 
-/**
- * Pure: parcel-watcher ignore globs for the engine's write root and — when
- * the deployment root sits INSIDE the watched project — the deployment
- * root too (a junction inside the project surfaces the engine's writes at
- * the deployment path; watching them would feed the engine its own writes
- * through the link). Roots outside the project never deliver events, so
- * they need no glob. Returns undefined when nothing inside the project is
- * ignorable.
- */
 export function watchIgnoreGlobs(
     projectPath: string,
     outDir: string,
@@ -86,37 +59,31 @@ export function watchIgnoreGlobs(
     return globs.length > 0 ? globs : undefined;
 }
 
-/**
- * Pure: target flags to synced variants. Unlike `build` (main only by
- * default), watch syncs BOTH outputs unless told otherwise — a development
- * session wants the dev_branch live and the packaging output current.
- */
-export function resolveWatchVariants(flags: {
-    production?: boolean;
-    development?: boolean;
-    both?: boolean;
-}): BuildVariant[] {
+export function resolveWatchVariants(
+    flags: {
+        production?: boolean;
+        development?: boolean;
+        both?: boolean;
+    },
+    configTarget?: ProjectBuildTarget,
+): BuildVariant[] {
     if (flags.both) return ['main', 'development'];
     if (flags.production) return ['main'];
     if (flags.development) return ['development'];
+    if (configTarget === 'production') return ['main'];
+    if (configTarget === 'development') return ['development'];
     return ['main', 'development'];
 }
 
-/**
- * Pure: should the watcher skip a path? Skips the output directory (watching
- * it would feed the engine its own writes), the deployment root when it
- * sits inside the project (same loop, surfaced through the junction), and
- * every dot segment (.git, .template-mod, ...) — except .pzstudioignore
- * files, which steer the ignore rules and are worth re-syncing on.
- */
 export function isWatchPathIgnored(
     projectPath: string,
     outDir: string,
     target: string,
     deploymentRoot?: string,
+    extraIgnored?: (rel: string) => boolean,
 ): boolean {
     const rel = relative(projectPath, target);
-    if (rel === '') return false; // the watched root itself
+    if (rel === '') return false;
     if (rel.startsWith('..')) return true; // outside the project
     const ignoredRoots = deploymentRoot ? [outDir, deploymentRoot] : [outDir];
     for (const root of ignoredRoots) {
@@ -126,10 +93,17 @@ export function isWatchPathIgnored(
             return true;
         }
     }
-    return rel
-        .split(sep)
-        .some(
-            (segment) =>
-                segment.startsWith('.') && segment !== '.pzstudioignore',
-        );
+    if (
+        rel
+            .split(sep)
+            .some(
+                (segment) =>
+                    segment.startsWith('.') &&
+                    segment !== '.pzstudioignore' &&
+                    segment !== '.gitignore',
+            )
+    ) {
+        return true;
+    }
+    return extraIgnored?.(rel) ?? false;
 }
