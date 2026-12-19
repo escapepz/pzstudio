@@ -167,8 +167,10 @@ Planner rules worth remembering:
 
 ## .pzstudioignore and .gitignore
 
-Per-directory ignore rules for every copy/scaffold operation (new, add, build,
-rename), the watch/devsync filters, and the extension's project explorer. Both
+Per-directory ignore rules for every copy/scaffold operation (new, add, build),
+the file walk that `rename` rewrites mod ids through (it moves the folder with
+one directory rename instead of copying through the filter), the watch/devsync
+filters, and the extension's project explorer. Both
 files are rule sources for one matching engine: `createIgnoreMatcher` in
 `@pzstudio/core` (`packages/core/src/execute.ts` — the `ignore` package with
 real gitignore semantics) decides every drop, while each consumer reads its
@@ -207,7 +209,9 @@ exact-file.txt        ← plain entry: matches only at this file's own level (fi
 - **Rails** (`createIgnoreMatcher`): `mod.info`, `.pzstudioignore` and `.gitignore`
   are always included regardless of rules, at any depth — rules only ever hide or
   copy-filter, they can never hide these three.
-- Hardcoded always-ignored regardless: `.git`, `.github`, `.gitmodules`, `.gitkeep`.
+- Hardcoded always-ignored by the copy filters, whatever the rules: `.git`,
+  `.github`, `.gitmodules`, `.gitkeep`. `rename` moves the folder instead of copying
+  it, so all four survive a rename; its rewrite walk skips only `.git` entries.
 - `.pzstudioignore` itself is carried over during `new` (so user rules survive) but excluded
   from mod scaffolding during `add`/`build` (`excludeIgnoreFile`). Under the build copy's
   dot-file option (`ignoreDotFiles`), `.pzstudioignore` is exempt from dot-file exclusion

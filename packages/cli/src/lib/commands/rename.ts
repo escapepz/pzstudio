@@ -20,8 +20,7 @@ import {
     updateExperimentalScripts,
     updateProjectConfig,
 } from '../helper';
-import { engineIo, info, log, verbose, warn } from '../logger';
-import { scaffoldProject } from '../templateManager';
+import { engineIo, info, log, warn } from '../logger';
 import { confirmDestructive } from '../interaction';
 import { hasFlag } from '../args';
 
@@ -101,6 +100,41 @@ function warnSubdirectoriesCarryingOldId(
     }
 }
 
+function moveModFolder(
+    oldPath: string,
+    newPath: string,
+    oldModId: string,
+    newModId: string,
+): void {
+    try {
+        renameSync(oldPath, newPath);
+    } catch (e) {
+        const code = (e as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'EPERM' && code !== 'EBUSY') throw e;
+        throw new CliError(
+            `Cannot rename '${oldModId}' to '${newModId}': the folder is in use by another program (the game, Steam, or Explorer).`,
+            { tryHint: 'Close it and try again.' },
+        );
+    }
+}
+
+function moveModFolderBack(
+    newPath: string,
+    oldPath: string,
+    oldModId: string,
+): void {
+    try {
+        renameSync(newPath, oldPath);
+        warn(
+            `Moved the mod folder back to '${oldPath}': project.json could not be written.`,
+        );
+    } catch (_e) {
+        warn(
+            `Failed to move '${newPath}' back to '${oldPath}'; project.json still lists '${oldModId}' — move the folder back by hand.`,
+        );
+    }
+}
+
 export function renameCmd(oldModId: string, newModId: string) {
     const projectPath = projectDir();
     const projectConfig = readProjectConfig(undefined, true, engineIo());
@@ -121,6 +155,22 @@ export function renameCmd(oldModId: string, newModId: string) {
     if (!isValidModId(newModId)) {
         throw new CliUsageError(
             `Invalid mod id '${newModId}' for command [rename]: it must be a safe folder name (no path separators, drive colon or reserved device names).`,
+        );
+    }
+
+    if (oldModId === newModId) {
+        throw new CliError(
+            `Cannot rename '${oldModId}': the new id is the same as the old id.`,
+        );
+    }
+
+    if (oldModId.toLowerCase() === newModId.toLowerCase()) {
+        throw new CliError(
+            `Cannot rename '${oldModId}' to '${newModId}': the names differ only by letter case, and this file system treats both as the same folder.`,
+            {
+                tryHint:
+                    'Rename it in two steps, for example mymod → mymod_tmp → MyMod.',
+            },
         );
     }
 
@@ -171,12 +221,21 @@ export function renameCmd(oldModId: string, newModId: string) {
         `Rename mod '${oldModId}' to '${newModId}' (folder + project.json key)?`,
     );
 
-    if (folderExists) {
-        info(`- Renaming mod '${oldModId}' to '${newModId}'...`);
-        verbose(`Copying ${oldPath} to ${newPath}`);
-        scaffoldProject(oldPath, newPath, false, false);
-        verbose(`Removing old mod directory: ${oldPath}`);
-        rmSync(oldPath, { force: true, recursive: true });
+    info(`- Renaming mod '${oldModId}' to '${newModId}'...`);
+    moveModFolder(oldPath, newPath, oldModId, newModId);
+
+    projectConfig.mods[newModId] = projectConfig.mods[oldModId];
+    delete projectConfig.mods[oldModId];
+    if (projectConfig.excludes.includes(oldModId)) {
+        projectConfig.excludes = projectConfig.excludes.map((id) =>
+            id === oldModId ? newModId : id,
+        );
+    }
+    try {
+        updateProjectConfig(join(projectPath, 'project.json'), projectConfig);
+    } catch (e) {
+        moveModFolderBack(newPath, oldPath, oldModId);
+        throw e;
     }
 
     for (const file of collectRewritableFiles(newPath)) {
@@ -190,14 +249,6 @@ export function renameCmd(oldModId: string, newModId: string) {
         oldModId,
     );
 
-    projectConfig.mods[newModId] = projectConfig.mods[oldModId];
-    delete projectConfig.mods[oldModId];
-    if (projectConfig.excludes.includes(oldModId)) {
-        projectConfig.excludes = projectConfig.excludes.map((id) =>
-            id === oldModId ? newModId : id,
-        );
-    }
-    updateProjectConfig(join(projectPath, 'project.json'), projectConfig);
     log(`- Mod '${oldModId}' updated to '${newModId}' in project.json!`);
 
     updateExperimentalScripts('renameMod', projectPath, oldModId, newModId);

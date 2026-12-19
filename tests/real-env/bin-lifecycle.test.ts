@@ -250,6 +250,44 @@ describe('real env: project lifecycle commands', () => {
             );
         });
 
+        it('keeps a nested repo config and ignored files', async () => {
+            writeProjectFixture(workspace);
+            const gitConfig =
+                '[remote "origin"]\n\turl = git@github.com:who/disk_mod.git\n';
+            workspace.write('disk_mod/.git/config', gitConfig);
+            workspace.write('disk_mod/.gitkeep', '');
+            workspace.write('disk_mod/.gitignore', 'export/\n');
+            workspace.write('disk_mod/.gitmodules', '[submodule "lib"]\n');
+            workspace.write('disk_mod/.github/workflows/ci.yml', 'name: ci\n');
+            workspace.write('disk_mod/export/data.bin', 'exported disk_mod\n');
+
+            const result = await workspace.run([
+                'rename',
+                'disk_mod',
+                'renamed_mod',
+                '--yes',
+            ]);
+            expect(result.exitCode).toBe(0);
+            expect(result.stderr).not.toContain('Scaffolding into');
+
+            expect(workspace.exists('disk_mod')).toBe(false);
+            expect(workspace.exists('renamed_mod/.git/config')).toBe(true);
+            expect(workspace.read('renamed_mod/.git/config')).toBe(gitConfig);
+            expect(workspace.exists('renamed_mod/.gitkeep')).toBe(true);
+            expect(workspace.exists('renamed_mod/.gitignore')).toBe(true);
+            expect(workspace.exists('renamed_mod/.gitmodules')).toBe(true);
+            expect(
+                workspace.exists('renamed_mod/.github/workflows/ci.yml'),
+            ).toBe(true);
+            expect(workspace.exists('renamed_mod/export/data.bin')).toBe(true);
+            expect(workspace.read('renamed_mod/export/data.bin')).toBe(
+                'exported disk_mod\n',
+            );
+            expect(
+                workspace.readJson('project.json').mods.renamed_mod,
+            ).toBeDefined();
+        });
+
         it('previews a dry run without changing anything', async () => {
             writeProjectFixture(workspace);
             workspace.write(

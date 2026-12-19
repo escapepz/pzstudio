@@ -2,9 +2,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectRewritableFiles } from '../../packages/cli/src/lib/helper';
+import {
+    collectRewritableFiles,
+    setProjectDir,
+} from '../../packages/cli/src/lib/helper';
 import { createIgnoreFilter } from '../../packages/cli/src/lib/templateManager';
-import { rewriteModIdTokensInFile } from '../../packages/cli/src/lib/commands/rename';
+import {
+    renameCmd,
+    rewriteModIdTokensInFile,
+} from '../../packages/cli/src/lib/commands/rename';
+import { setInvocationOptions } from '../../packages/cli/src/lib/args';
 import * as logger from '../../packages/cli/src/lib/logger';
 
 // The real filesystem, except renameSync and openSync. The modules under
@@ -45,6 +52,9 @@ function probeJunctionSupport(): boolean {
         fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 5 });
     }
 }
+
+const junctionSupported =
+    process.platform === 'win32' && probeJunctionSupport();
 
 let sandbox: string;
 let modRoot: string;
@@ -184,28 +194,216 @@ describe('collectRewritableFiles on the real filesystem', () => {
     });
 });
 
-describe.skipIf(process.platform !== 'win32' || !probeJunctionSupport())(
-    'a junction inside the mod folder',
-    () => {
-        it('is never followed, and its target keeps its files', () => {
-            const outside = path.join(sandbox, 'outside');
-            fs.mkdirSync(outside);
-            fs.writeFileSync(
-                path.join(outside, 'old_mod.txt'),
-                'owned by old_mod\n',
-            );
-            fs.symlinkSync(outside, path.join(modRoot, 'linked'), 'junction');
+describe.skipIf(!junctionSupported)('a junction inside the mod folder', () => {
+    it('is never followed, and its target keeps its files', () => {
+        const outside = path.join(sandbox, 'outside');
+        fs.mkdirSync(outside);
+        fs.writeFileSync(
+            path.join(outside, 'old_mod.txt'),
+            'owned by old_mod\n',
+        );
+        fs.symlinkSync(outside, path.join(modRoot, 'linked'), 'junction');
+        write('mod.info', 'id=old_mod\n');
+
+        expect(yielded()).toEqual(['mod.info']);
+
+        expect(fs.readdirSync(outside)).toEqual(['old_mod.txt']);
+        expect(fs.readFileSync(path.join(outside, 'old_mod.txt'), 'utf8')).toBe(
+            'owned by old_mod\n',
+        );
+    });
+});
+
+describe('renameCmd on the real filesystem', () => {
+    const newRoot = () => path.join(sandbox, 'new_mod');
+    const under = (root: string, relative: string) =>
+        path.join(root, ...relative.split('/'));
+    // The branch line is a whole token: only the walk's `.git` skip keeps it.
+    const GIT_CONFIG =
+        '[remote "origin"]\n' +
+        '\turl = git@github.com:who/old_mod.git\n' +
+        '[branch "old_mod"]\n' +
+        '\tremote = origin\n';
+
+    function linkOutsideFolder(): string {
+        const outside = path.join(sandbox, 'outside');
+        fs.mkdirSync(outside);
+        fs.writeFileSync(
+            path.join(outside, 'old_mod.txt'),
+            'owned by old_mod\n',
+        );
+        fs.symlinkSync(outside, path.join(modRoot, 'linked'), 'junction');
+        return outside;
+    }
+
+    function renameOnDisk(): void {
+        fs.writeFileSync(
+            path.join(sandbox, 'project.json'),
+            JSON.stringify({
+                workshop: { title: 'Native', visibility: 'public', tags: [] },
+                mods: { old_mod: { name: 'Old', description: 'd' } },
+                excludes: [],
+                // The opt-out keeps the last step from consulting the real
+                // home's global config.
+                experimental: { integration: false },
+            }),
+        );
+        setProjectDir(sandbox);
+        setInvocationOptions({ yes: true });
+        renameCmd('old_mod', 'new_mod');
+    }
+
+    afterEach(() => {
+        setProjectDir(undefined);
+        setInvocationOptions(undefined);
+    });
+
+    it('keeps VCS metadata, placeholders and ignored files', () => {
+        const gitConfig = write('.git/config', GIT_CONFIG);
+        const poster = write(
+            'common/poster.png',
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x1a, 0x0a]),
+        );
+        const gitConfigBefore = fs.readFileSync(gitConfig);
+        const posterBefore = fs.readFileSync(poster);
+        write('.gitkeep', '');
+        write('.github/workflows/ci.yml', 'name: ci old_mod\n');
+        write('.gitmodules', '[submodule "lib"]\npath = lib\n');
+        write('.gitignore', 'export/\n');
+        write('export/data.txt', 'exported old_mod\n');
+        write('42/media/lua/server/old_mod/a.lua', 'SandboxVars.old_mod = 1\n');
+
+        renameOnDisk();
+
+        expect(fs.existsSync(modRoot)).toBe(false);
+        for (const file of [
+            '.git/config',
+            '.gitkeep',
+            '.github/workflows/ci.yml',
+            '.gitmodules',
+            '.gitignore',
+            'export/data.txt',
+            '42/media/lua/server/old_mod/a.lua',
+            'common/poster.png',
+        ]) {
+            expect(fs.existsSync(under(newRoot(), file)), file).toBe(true);
+        }
+        expect(fs.readFileSync(under(newRoot(), '.git/config'))).toEqual(
+            gitConfigBefore,
+        );
+        expect(fs.readFileSync(under(newRoot(), 'common/poster.png'))).toEqual(
+            posterBefore,
+        );
+        expect(
+            fs.readFileSync(under(newRoot(), 'export/data.txt'), 'utf8'),
+        ).toBe('exported old_mod\n');
+        expect(
+            fs.readFileSync(
+                under(newRoot(), '42/media/lua/server/old_mod/a.lua'),
+                'utf8',
+            ),
+        ).toBe('SandboxVars.new_mod = 1\n');
+        expect(
+            fs.readFileSync(
+                under(newRoot(), '.github/workflows/ci.yml'),
+                'utf8',
+            ),
+        ).toBe('name: ci new_mod\n');
+
+        const config = JSON.parse(
+            fs.readFileSync(path.join(sandbox, 'project.json'), 'utf8'),
+        );
+        expect(config.mods.new_mod).toBeDefined();
+        expect(config.mods.old_mod).toBeUndefined();
+        expect(vi.mocked(fs.renameSync)).toHaveBeenCalledWith(
+            modRoot,
+            newRoot(),
+        );
+    });
+
+    it.skipIf(!junctionSupported)(
+        'a junction inside the mod folder stays a junction',
+        () => {
+            const outside = linkOutsideFolder();
             write('mod.info', 'id=old_mod\n');
 
-            expect(yielded()).toEqual(['mod.info']);
+            renameOnDisk();
 
-            expect(fs.readdirSync(outside)).toEqual(['old_mod.txt']);
+            const junction = under(newRoot(), 'linked');
+            expect(fs.lstatSync(junction).isSymbolicLink()).toBe(true);
             expect(
-                fs.readFileSync(path.join(outside, 'old_mod.txt'), 'utf8'),
+                fs.readFileSync(under(junction, 'old_mod.txt'), 'utf8'),
             ).toBe('owned by old_mod\n');
-        });
-    },
-);
+            expect(
+                fs
+                    .readdirSync(newRoot(), { withFileTypes: true })
+                    .map((entry) =>
+                        entry.isSymbolicLink()
+                            ? `${entry.name}:link`
+                            : entry.name,
+                    ),
+            ).toEqual(['linked:link', 'mod.info']);
+            expect(fs.readdirSync(outside)).toEqual(['old_mod.txt']);
+        },
+    );
+
+    it.skipIf(!junctionSupported)(
+        'a mod folder that is itself a junction stays a junction',
+        () => {
+            const target = path.join(sandbox, 'target');
+            fs.mkdirSync(target);
+            fs.writeFileSync(under(target, 'mod.info'), 'id=old_mod\n');
+            fs.rmdirSync(modRoot);
+            fs.symlinkSync(target, modRoot, 'junction');
+
+            renameOnDisk();
+
+            expect(fs.existsSync(modRoot)).toBe(false);
+            expect(fs.lstatSync(newRoot()).isSymbolicLink()).toBe(true);
+            expect(fs.statSync(newRoot()).isDirectory()).toBe(true);
+            expect(fs.readFileSync(under(newRoot(), 'mod.info'), 'utf8')).toBe(
+                'id=new_mod\n',
+            );
+        },
+    );
+
+    it('never rewrites .git or a non-text file', () => {
+        const bin = write('data.bin', Buffer.from('old_mod\0binary\0data'));
+        const binBefore = fs.readFileSync(bin);
+        const gitConfig = write('.git/config', GIT_CONFIG);
+        const gitConfigBefore = fs.readFileSync(gitConfig);
+        write('mod.info', 'id=old_mod\n');
+
+        renameOnDisk();
+
+        expect(fs.readFileSync(under(newRoot(), '.git/config'))).toEqual(
+            gitConfigBefore,
+        );
+        expect(fs.readFileSync(under(newRoot(), 'data.bin'))).toEqual(
+            binBefore,
+        );
+        expect(fs.readFileSync(under(newRoot(), 'mod.info'), 'utf8')).toBe(
+            'id=new_mod\n',
+        );
+    });
+
+    it.skipIf(!junctionSupported)('never rewrites a link target', () => {
+        const outside = linkOutsideFolder();
+        const targetFile = under(outside, 'old_mod.txt');
+        write('mod.info', 'id=old_mod\n');
+
+        renameOnDisk();
+
+        expect(fs.lstatSync(under(newRoot(), 'linked')).isSymbolicLink()).toBe(
+            true,
+        );
+        expect(fs.readFileSync(targetFile, 'utf8')).toBe('owned by old_mod\n');
+        expect(fs.readdirSync(outside)).toEqual(['old_mod.txt']);
+        expect(fs.readFileSync(under(newRoot(), 'mod.info'), 'utf8')).toBe(
+            'id=new_mod\n',
+        );
+    });
+});
 
 describe('rewriteModIdTokensInFile on the real filesystem', () => {
     it('each rewritten file goes through a temp file and leaves no .tmp', async () => {

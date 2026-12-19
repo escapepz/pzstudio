@@ -3,6 +3,7 @@ import { join } from 'path';
 import fs from 'fs';
 import * as logger from '../../packages/cli/src/lib/logger';
 import { renameCmd } from '../../packages/cli/src/lib/commands/rename';
+import { CliError } from '../../packages/cli/src/lib/errors';
 import { setInvocationOptions } from '../../packages/cli/src/lib/args';
 import {
     projectDir,
@@ -11,11 +12,9 @@ import {
     updateExperimentalScripts,
     collectRewritableFiles,
 } from '../../packages/cli/src/lib/helper';
-import { scaffoldProject } from '../../packages/cli/src/lib/templateManager';
 
 vi.mock('fs');
 vi.mock('../../packages/cli/src/lib/logger');
-vi.mock('../../packages/cli/src/lib/templateManager');
 vi.mock('../../packages/cli/src/lib/helper', async (importOriginal) => ({
     ...(await importOriginal<
         typeof import('../../packages/cli/src/lib/helper')
@@ -36,12 +35,14 @@ describe('renameCmd', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        // A refusal a failed case left queued would hit the next case's
+        // first rename.
+        vi.mocked(fs.renameSync).mockReset();
         setInvocationOptions({ yes: true });
         vi.mocked(projectDir).mockReturnValue('/proj' as any);
         vi.mocked(readProjectConfig).mockImplementation(
             () => JSON.parse(JSON.stringify(project)) as any,
         );
-        vi.mocked(scaffoldProject).mockReturnValue(undefined as any);
         vi.mocked(updateProjectConfig).mockReturnValue(undefined as any);
         vi.mocked(updateExperimentalScripts).mockReturnValue(undefined as any);
         vi.mocked(collectRewritableFiles).mockReturnValue([
@@ -64,11 +65,41 @@ describe('renameCmd', () => {
 
     const norm = (p: any) => String(p).replace(/\\/g, '/');
 
+    const moves = (from: string, to: string) =>
+        vi
+            .mocked(fs.renameSync)
+            .mock.calls.filter(
+                ([source, target]) =>
+                    norm(source) === from && norm(target) === to,
+            );
+
+    const thrownBy = (run: () => void): unknown => {
+        try {
+            run();
+        } catch (e) {
+            return e;
+        }
+        return undefined;
+    };
+
+    const expectNothingTouched = () => {
+        expect(fs.rmSync).not.toHaveBeenCalled();
+        expect(fs.renameSync).not.toHaveBeenCalled();
+        expect(fs.writeFileSync).not.toHaveBeenCalled();
+        expect(collectRewritableFiles).not.toHaveBeenCalled();
+        expect(updateProjectConfig).not.toHaveBeenCalled();
+        expect(updateExperimentalScripts).not.toHaveBeenCalled();
+    };
+
+    const warned = () =>
+        vi.mocked(logger.warn).mock.calls.map(([message]) => norm(message));
+
     it('should replace the mod id in text files through a temp file', () => {
         vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
 
         renameCmd('old_mod', 'new_mod');
 
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
         expect(
             vi
                 .mocked(collectRewritableFiles)
@@ -90,6 +121,133 @@ describe('renameCmd', () => {
                     ([path]) => path === '/proj/new_mod/scripts/script.lua',
                 ),
         ).toBeUndefined();
+    });
+
+    it('moves the folder with one renameSync and never scaffolds or removes', () => {
+        vi.mocked(fs.readFileSync).mockReturnValue('' as any);
+
+        renameCmd('old_mod', 'new_mod');
+
+        expect(fs.renameSync).toHaveBeenCalledTimes(1);
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
+        expect(fs.rmSync).not.toHaveBeenCalled();
+        expect(vi.mocked(logger.verbose)).not.toHaveBeenCalled();
+    });
+
+    it.each(['EPERM', 'EBUSY'])(
+        'a failed folder move (%s) changes nothing',
+        (code) => {
+            vi.mocked(fs.readFileSync).mockReturnValue('' as any);
+            vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+                throw Object.assign(
+                    new Error(`${code}: operation not permitted, rename`),
+                    { code },
+                );
+            });
+
+            const error = thrownBy(() => renameCmd('old_mod', 'new_mod'));
+
+            expect(error).toBeInstanceOf(CliError);
+            expect(error).toMatchObject({
+                problem:
+                    "Cannot rename 'old_mod' to 'new_mod': the folder is in use by another program (the game, Steam, or Explorer).",
+                tryHint: 'Close it and try again.',
+            });
+            expect(fs.rmSync).not.toHaveBeenCalled();
+            expect(fs.writeFileSync).not.toHaveBeenCalled();
+            expect(collectRewritableFiles).not.toHaveBeenCalled();
+            expect(updateProjectConfig).not.toHaveBeenCalled();
+            expect(updateExperimentalScripts).not.toHaveBeenCalled();
+        },
+    );
+
+    it('a folder move refused for any other reason is reported as it is', () => {
+        vi.mocked(fs.readFileSync).mockReturnValue('' as any);
+        vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+            throw Object.assign(
+                new Error('EACCES: permission denied, rename'),
+                { code: 'EACCES' },
+            );
+        });
+
+        const error = thrownBy(() => renameCmd('old_mod', 'new_mod'));
+
+        expect(error).not.toBeInstanceOf(CliError);
+        expect(error).toMatchObject({
+            message: 'EACCES: permission denied, rename',
+        });
+        expect(updateProjectConfig).not.toHaveBeenCalled();
+    });
+
+    it('rolls the folder back when project.json cannot be written', () => {
+        // Rewritable content, so the write assertion can fail.
+        vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
+        vi.mocked(updateProjectConfig).mockImplementationOnce(() => {
+            throw new Error('EACCES: permission denied, open project.json');
+        });
+
+        expect(() => renameCmd('old_mod', 'new_mod')).toThrow(
+            /permission denied, open project.json/,
+        );
+
+        expect(
+            vi
+                .mocked(fs.renameSync)
+                .mock.calls.map(([from, to]) => [norm(from), norm(to)]),
+        ).toEqual([
+            ['/proj/old_mod', '/proj/new_mod'],
+            ['/proj/new_mod', '/proj/old_mod'],
+        ]);
+        expect(fs.writeFileSync).not.toHaveBeenCalled();
+        expect(updateExperimentalScripts).not.toHaveBeenCalled();
+    });
+
+    it('still reports the project.json error when the folder cannot be moved back', () => {
+        vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
+        vi.mocked(fs.renameSync)
+            .mockImplementationOnce(() => undefined)
+            .mockImplementationOnce(() => {
+                throw Object.assign(
+                    new Error('EPERM: operation not permitted, rename'),
+                    { code: 'EPERM' },
+                );
+            });
+        vi.mocked(updateProjectConfig).mockImplementationOnce(() => {
+            throw new Error('EACCES: permission denied, open project.json');
+        });
+
+        expect(() => renameCmd('old_mod', 'new_mod')).toThrow(
+            /permission denied, open project.json/,
+        );
+
+        expect(fs.writeFileSync).not.toHaveBeenCalled();
+        expect(warned()).toContain(
+            "Failed to move '/proj/new_mod' back to '/proj/old_mod'; project.json still lists 'old_mod' — move the folder back by hand.",
+        );
+    });
+
+    it('renaming to the same id is refused and changes nothing', () => {
+        const error = thrownBy(() => renameCmd('old_mod', 'old_mod'));
+
+        expect(error).toBeInstanceOf(CliError);
+        expect(error).toMatchObject({
+            problem:
+                "Cannot rename 'old_mod': the new id is the same as the old id.",
+        });
+        expectNothingTouched();
+    });
+
+    it('a case-only rename is refused with the two-step hint', () => {
+        const error = thrownBy(() => renameCmd('old_mod', 'Old_Mod'));
+
+        expect(error).toBeInstanceOf(CliError);
+        expect(error).toMatchObject({
+            problem:
+                "Cannot rename 'old_mod' to 'Old_Mod': the names differ only by letter case, and this file system treats both as the same folder.",
+            tryHint:
+                'Rename it in two steps, for example mymod → mymod_tmp → MyMod.',
+        });
+        expectNothingTouched();
     });
 
     it('should move the mod entry from old id to new id in project.json', () => {
@@ -125,12 +283,7 @@ describe('renameCmd', () => {
             expect(() => renameCmd('old_mod', newModId)).toThrow(
                 `Invalid mod id '${newModId}' for command [rename]: it must be a safe folder name (no path separators, drive colon or reserved device names).`,
             );
-            expect(scaffoldProject).not.toHaveBeenCalled();
-            expect(fs.rmSync).not.toHaveBeenCalled();
-            expect(fs.renameSync).not.toHaveBeenCalled();
-            expect(fs.writeFileSync).not.toHaveBeenCalled();
-            expect(updateProjectConfig).not.toHaveBeenCalled();
-            expect(updateExperimentalScripts).not.toHaveBeenCalled();
+            expectNothingTouched();
         },
     );
 
@@ -163,28 +316,15 @@ describe('renameCmd', () => {
         expect(
             fs.existsSync(join('/proj', 'new_mod/media/lua/client/old_mod')),
         ).toBe(true);
-        // The rewritten files pass through temp renames; the folder is not
-        // moved at this commit, so its pair must never be renamed.
-        expect(fs.renameSync).not.toHaveBeenCalledWith(
-            '/proj/old_mod',
-            '/proj/new_mod',
-        );
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
 
-        const warned = vi
-            .mocked(logger.warn)
-            .mock.calls.map(([message]) => norm(message));
-        expect(warned).toContain(
+        expect(warned()).toContain(
             "subdirectory '/proj/new_mod/media/lua/server/old_mod' still carries the old mod id 'old_mod'",
         );
-        expect(warned).toContain(
+        expect(warned()).toContain(
             "subdirectory '/proj/new_mod/media/lua/client/old_mod' still carries the old mod id 'old_mod'",
         );
 
-        const scaffolded = vi
-            .mocked(scaffoldProject)
-            .mock.calls[0].slice(0, 2)
-            .map(norm);
-        expect(scaffolded).toEqual(['/proj/old_mod', '/proj/new_mod']);
         expect(fs.writeFileSync).toHaveBeenCalledWith(
             '/proj/new_mod/scripts/script.lua.tmp',
             'new_mod says hi',
@@ -199,7 +339,7 @@ describe('renameCmd', () => {
         expect(updated.mods.new_mod).toBeDefined();
     });
 
-    it('warns for nested old-id directory names and never renames anything', () => {
+    it('warns for nested old-id directory names and leaves each of them in place', () => {
         vi.mocked(fs.readFileSync).mockReturnValue('' as any);
         vi.mocked(fs.readdirSync).mockImplementation((dir: any) => {
             const entries: Record<string, any[]> = {
@@ -223,10 +363,9 @@ describe('renameCmd', () => {
             'new_mod/42/media/lua/client/old_mod_patch',
         );
         expect(fs.existsSync(nested)).toBe(true);
-        expect(fs.renameSync).not.toHaveBeenCalled();
-        expect(
-            vi.mocked(logger.warn).mock.calls.map(([message]) => norm(message)),
-        ).toContain(
+        expect(fs.renameSync).toHaveBeenCalledTimes(1);
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
+        expect(warned()).toContain(
             "subdirectory '/proj/new_mod/42/media/lua/client/old_mod_patch' still carries the old mod id 'old_mod'",
         );
     });
@@ -243,12 +382,10 @@ describe('renameCmd', () => {
 
         renameCmd('old_mod', 'new_mod');
 
-        expect(fs.renameSync).not.toHaveBeenCalled();
-        const warned = vi
-            .mocked(logger.warn)
-            .mock.calls.map(([message]) => norm(message));
+        expect(fs.renameSync).toHaveBeenCalledTimes(1);
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
         expect(
-            warned.filter(
+            warned().filter(
                 (message) =>
                     message.includes('docs') || message.includes('poster.png'),
             ),
@@ -279,12 +416,10 @@ describe('renameCmd', () => {
         expect(fs.existsSync(join('/proj', 'new_mod/media/lua/old_mod'))).toBe(
             true,
         );
-        expect(fs.renameSync).not.toHaveBeenCalled();
-        const warned = vi
-            .mocked(logger.warn)
-            .mock.calls.map(([message]) => norm(message));
+        expect(fs.renameSync).toHaveBeenCalledTimes(1);
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
         expect(
-            warned.filter((message) =>
+            warned().filter((message) =>
                 message.includes('/proj/new_mod/media/lua/old_mod'),
             ),
         ).toEqual([]);
@@ -305,10 +440,9 @@ describe('renameCmd', () => {
 
         expect(() => renameCmd('old_mod', 'new_mod')).not.toThrow();
 
-        expect(fs.renameSync).not.toHaveBeenCalled();
-        expect(
-            vi.mocked(logger.warn).mock.calls.map(([message]) => norm(message)),
-        ).toContain(
+        expect(fs.renameSync).toHaveBeenCalledTimes(1);
+        expect(moves('/proj/old_mod', '/proj/new_mod')).toHaveLength(1);
+        expect(warned()).toContain(
             "subdirectory '/proj/new_mod/media/lua/server/old_mod' still carries the old mod id 'old_mod'",
         );
         expect(updateProjectConfig).toHaveBeenCalled();
@@ -350,7 +484,6 @@ describe('renameCmd', () => {
         expect(fs.renameSync).not.toHaveBeenCalled();
         expect(fs.writeFileSync).not.toHaveBeenCalled();
         expect(fs.rmSync).not.toHaveBeenCalled();
-        expect(scaffoldProject).not.toHaveBeenCalled();
         expect(updateProjectConfig).not.toHaveBeenCalled();
     });
 

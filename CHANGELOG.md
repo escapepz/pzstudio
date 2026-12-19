@@ -80,9 +80,11 @@ tool-only releases. Game compatibility is declared separately in
   (`INSPECT_FAILED` per item), and generic copy-slot reconcile failures
   report `RECONCILE_FAILED` — never the healthy `COPY_SLOT` label.
 - **Copy-mode deployment survives a case-only mod id rename** (e.g. after
-  `pzstudio rename mymod MyMod`): the slot reconcile prunes slot-only
-  entries before copying, and a fresh slot's copy marker is seeded before
-  syncing — so an aborted pass cannot poison the slot.
+  the two-step `pzstudio rename mymod mymod_tmp` followed by
+  `pzstudio rename mymod_tmp MyMod`, since a one-step case-only rename is
+  refused): the slot reconcile prunes slot-only entries before copying, and
+  a fresh slot's copy marker is seeded before syncing — so an aborted pass
+  cannot poison the slot.
 - **Migration stamps `schemaVersion` and maps legacy workshop
   visibility**: the migrated output carries the stamped version, so the
   follow-up chain — `doctor` after `migrate`, then `build` and `rename`
@@ -112,6 +114,7 @@ tool-only releases. Game compatibility is declared separately in
 - **Mod ids must be safe folder names** — `project.json` validation rejects ids that contain path separators, a drive colon, Windows-invalid characters or reserved device names; `rename` refuses such a new id before touching anything, and `delete` never removes a path outside the project.
 - **`add` and `new` refuse a name whose mod id is not a safe folder name** — a name such as `Nul` or `Com1` no longer creates a project that validation then rejects; the command stops with exit 2 before anything is written.
 - **`rename` rewrites whole words only** — renaming `test` no longer corrupts `latest` or `testmap`; URLs and folder paths that contain the old id are left alone, and `.git`, link targets and ignored files are never rewritten.
+- **`rename` moves the mod folder instead of copying it** — `.git`, `.github`, `.gitmodules`, `.gitkeep` and ignored files survive a rename, a mod containing a junction can be renamed, and a locked folder makes the command stop before anything changes.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 
