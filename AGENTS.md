@@ -33,8 +33,8 @@ On Windows 10:
 - **Worktrees mirror branch names.** The main checkout stays on `main` as
   the hub; the dev worktree lives at `../pzstudio.worktrees/42.22.0-dev`.
   One-time setup — `node scripts/pin-template-legacy.js --sync` (tag-mode
-  pins resolve from the GitHub latest release, so `gh` must be installed and
-  authenticated), then `pnpm install`, then `pnpm build` (tests pin
+  pins resolve from the GitHub latest published release, so `gh` must be
+  installed and authenticated), then `pnpm install`, then `pnpm build` (tests
   `pzstudio-cli` to `packages/cli/dist`). Never `--recursive` — flat rule:
   `.libraries` inside `.template-project` must not be pulled in this repo (the
   submodules are shallow, `shallow = true` in `.gitmodules`). After

@@ -81,6 +81,23 @@ interface FakeGhOptions {
     failByUrl?: Record<string, string>;
 }
 
+const release = (tag: string, over: Record<string, unknown> = {}) =>
+    JSON.stringify([
+        {
+            tag_name: tag,
+            id: 1,
+            draft: false,
+            prerelease: false,
+            created_at: '2026-11-09T19:02:00Z',
+            ...over,
+        },
+    ]);
+
+const releases = (...singles: string[]) =>
+    `[${singles.map((single) => single.slice(1, -1)).join(',')}]`;
+
+const success = (stdout: string) => ({ status: 0, stdout, stderr: '' });
+
 function makeFakeGh(options: FakeGhOptions = {}) {
     const calls: string[][] = [];
     const runner = (args: string[]) => {
@@ -96,14 +113,7 @@ function makeFakeGh(options: FakeGhOptions = {}) {
         }
         for (const [key, tag] of Object.entries(options.tagByUrl ?? {})) {
             if (endpoint.includes(key)) {
-                if (tag === null) {
-                    return {
-                        status: 1,
-                        stdout: '',
-                        stderr: 'gh: Not Found (HTTP 404)',
-                    };
-                }
-                return { status: 0, stdout: `${tag}\n`, stderr: '' };
+                return success(tag === null ? '[]' : release(tag));
             }
         }
         // An unconfigured endpoint answers empty: fetchLatestReleaseTag
@@ -116,30 +126,87 @@ function makeFakeGh(options: FakeGhOptions = {}) {
 
 describe('fetchLatestReleaseTag', () => {
     const url = 'https://github.com/escapepz/t-project';
-    const endpoint = 'repos/escapepz/t-project/releases/latest';
+    const endpoint = 'repos/escapepz/t-project/releases?per_page=30';
+    const answeredWith = (stdout: string) =>
+        makeFakeGh({ rawByUrl: { 't-project': success(stdout) } });
 
-    it('returns the release tag from the releases/latest call', () => {
+    it('returns the release tag from the release list call', () => {
         const gh = makeFakeGh({ tagByUrl: { 't-project': '42.22.0' } });
         expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.22.0');
-        expect(gh.calls).toEqual([['api', endpoint, '--jq', '.tag_name']]);
+        expect(gh.calls).toEqual([['api', endpoint]]);
     });
 
-    it('tolerates a JSON-quoted --jq value', () => {
-        const gh = makeFakeGh({
-            rawByUrl: {
-                't-project': { status: 0, stdout: '"42.22.0"\n', stderr: '' },
-            },
-        });
+    it('returns the tag_name of a single release', () => {
+        const gh = answeredWith(
+            release('42.22.0', { name: '42.22.0 staging cut' }),
+        );
         expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.22.0');
     });
 
-    it('returns undefined on HTTP 404 (no releases)', () => {
-        const gh = makeFakeGh({ tagByUrl: { 't-project': null } });
-        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBeUndefined();
-        expect(gh.calls).toEqual([['api', endpoint, '--jq', '.tag_name']]);
+    it('skips drafts and prereleases even when newer', () => {
+        const gh = answeredWith(
+            releases(
+                release('42.24.0', { id: 12, draft: true }),
+                release('42.23.0', { id: 9, prerelease: true }),
+                release('42.22.0', { id: 4 }),
+            ),
+        );
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.22.0');
     });
 
-    it('throws on auth and rate-limit failures (non-404)', () => {
+    it('takes the highest id even when created_at says otherwise', () => {
+        const gh = answeredWith(
+            releases(
+                release('older-by-id', {
+                    id: 291763204,
+                    created_at: '2026-03-01T08:06:28Z',
+                }),
+                release('42.0', {
+                    id: 312833174,
+                    created_at: '2026-03-01T08:06:01Z',
+                }),
+                release('oldest', {
+                    id: 291763203,
+                    created_at: '2026-03-01T08:05:00Z',
+                }),
+            ),
+        );
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.0');
+    });
+
+    it('never selects a release tagged default', () => {
+        const gh = answeredWith(
+            releases(
+                release('default', { id: 5 }),
+                release('42.13.1', { id: 4 }),
+            ),
+        );
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBe('42.13.1');
+    });
+
+    it('returns undefined for an empty list', () => {
+        const gh = makeFakeGh({ tagByUrl: { 't-project': null } });
+        expect(pin.fetchLatestReleaseTag(gh.runner, url)).toBeUndefined();
+        expect(gh.calls).toEqual([['api', endpoint]]);
+    });
+
+    it('throws on HTTP 404', () => {
+        const gh = makeFakeGh({
+            failByUrl: { 't-project': 'gh: Not Found (HTTP 404)' },
+        });
+        expect(() => pin.fetchLatestReleaseTag(gh.runner, url)).toThrow(
+            /HTTP 404/,
+        );
+    });
+
+    it('throws on a success with an empty body', () => {
+        const gh = makeFakeGh();
+        expect(() => pin.fetchLatestReleaseTag(gh.runner, url)).toThrow(
+            /malformed release list: empty body/,
+        );
+    });
+
+    it('throws on auth and rate-limit failures', () => {
         const auth = makeFakeGh({
             failByUrl: { 't-project': 'gh: Bad credentials (HTTP 401)' },
         });
@@ -169,20 +236,20 @@ describe('fetchLatestReleaseTag', () => {
     });
 
     it('throws on an empty or malformed response', () => {
-        const empty = makeFakeGh({
-            rawByUrl: { 't-project': { status: 0, stdout: '\n', stderr: '' } },
-        });
-        expect(() => pin.fetchLatestReleaseTag(empty.runner, url)).toThrow(
-            /malformed/,
-        );
-        const nullTag = makeFakeGh({
-            rawByUrl: {
-                't-project': { status: 0, stdout: 'null\n', stderr: '' },
-            },
-        });
-        expect(() => pin.fetchLatestReleaseTag(nullTag.runner, url)).toThrow(
-            /malformed/,
-        );
+        for (const stdout of [
+            '',
+            'null',
+            '{}',
+            '[{}]',
+            '[{"tag_name":1}]',
+            '[{"tag_name":"1.0"}]',
+        ]) {
+            const gh = answeredWith(stdout);
+            expect(
+                () => pin.fetchLatestReleaseTag(gh.runner, url),
+                stdout,
+            ).toThrow(/malformed/);
+        }
     });
 
     it('throws when the url is not a GitHub repo url', () => {
@@ -573,6 +640,26 @@ describe('main', () => {
             expect(pin.main(['--check'], fake.runner, gh.runner)).toBe(0);
         });
         expect(logs).toContain('- .template-project: (no releases)');
+    });
+
+    it('keeps the pin when default is the only selectable release', () => {
+        const fake = fakeRunnerFor({
+            '.template-project': PROJECT_SHA,
+            '.template-mod': MOD_SHA,
+        });
+        const gh = makeFakeGh({
+            rawByUrl: {
+                [ghKeyFor('.template-project')]: success(release('default')),
+                [ghKeyFor('.template-mod')]: success(
+                    release('42.22.0-20261109-1902'),
+                ),
+            },
+        });
+        const logs = captureLogs(() => {
+            expect(pin.main([], fake.runner, gh.runner)).toBe(0);
+        });
+        expect(logs).toContain('- .template-project: (no releases)');
+        expect(logs).toContain('Pinned 0 template(s)');
     });
 
     it('exits 2 when the latest-release lookup fails', () => {

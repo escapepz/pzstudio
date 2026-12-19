@@ -5,12 +5,12 @@
  * (config: scripts/template-pin.json), pin diff vs HEAD, gitlink staging
  * and the CLI entry (--check / apply).
  *
- * Tag-mode entries pin the repo's latest GitHub release: the winning tag
- * comes from `gh api repos/<owner>/<repo>/releases/latest` (that endpoint
- * excludes drafts and prereleases by definition), then the existing
- * ls-remote machinery maps that exact tag to its sha. A repo with no
- * releases keeps its current pin; any other gh failure exits 2 — there is
- * no highest-numeric-tag fallback.
+ * Tag-mode entries pin the repo's latest published release (non-draft,
+ * non-prerelease, highest release id): the winning tag comes from
+ * `gh api repos/<owner>/<repo>/releases?per_page=30`, then the existing
+ * ls-remote machinery maps that exact tag to its sha. A repo whose list
+ * holds no selectable release keeps its current pin; any other gh failure
+ * (HTTP errors included) exits 2 — there is no highest-numeric-tag fallback.
  *
  * CommonJS on purpose: loaded directly by tests without a build step.
  */
@@ -119,50 +119,65 @@ function parseOwnerRepo(url) {
  */
 
 /**
- * Resolve the tag of a repo's latest GitHub release via
- * `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name`. That
- * endpoint excludes drafts and prereleases by definition, so an unshipped
- * RC tag can never win the pin.
+ * Resolve the tag of a repo's latest published release (non-draft,
+ * non-prerelease, highest release id) from
+ * `gh api repos/<owner>/<repo>/releases?per_page=30`. The winner is read
+ * off the release `id`, never off `created_at`: the workshop and language
+ * template repos carry releases whose `created_at` runs against their
+ * release order.
  * @param {GhRunner} ghRunner
  * @param {string} url entry url; owner/repo is parsed from it
  * @returns {string | undefined} the release tag name, or undefined when the
- *     repo has no releases (HTTP 404 — the repo's existence is already
- *     guaranteed by the `git ls-remote` that just succeeded against it)
+ *     list has no selectable entry (the caller keeps the pin and reports
+ *     `(no releases)`)
  * @throws {Error} on any other failure (gh missing, auth, rate limit,
- *     network, malformed response) — callers exit 2, never falling back to
- *     a numeric-tag guess
+ *     network, HTTP error, malformed response) — callers exit 2, never
+ *     falling back to a numeric-tag guess
  */
 function fetchLatestReleaseTag(ghRunner, url) {
     const ownerRepo = parseOwnerRepo(url);
     if (!ownerRepo) {
         throw new Error(`template pin url is not a GitHub repo url: ${url}`);
     }
-    const endpoint = `repos/${ownerRepo}/releases/latest`;
-    const res = ghRunner(['api', endpoint, '--jq', '.tag_name']);
+    const endpoint = `repos/${ownerRepo}/releases?per_page=30`;
+    const res = ghRunner(['api', endpoint]);
     if (res.status !== 0) {
         const detail = (res.stderr || res.stdout).trim();
-        // releases/latest answers 404 exactly when the repo (known to exist
-        // via ls-remote) has no published release; every other failure —
-        // auth (401), rate limit (403), network, gh missing — must fail
-        // loudly instead of silently keeping a stale pin.
-        if (detail.includes('HTTP 404')) return undefined;
         throw new Error(
             `gh api ${endpoint} failed (${res.status}): ${detail || '(no output)'}`,
         );
     }
-    // gh --jq prints the bare string; tolerate a JSON-quoted shape too.
-    let tag = res.stdout.trim();
-    if (tag.length >= 2 && tag.startsWith('"') && tag.endsWith('"')) {
-        try {
-            tag = String(JSON.parse(tag));
-        } catch {
-            throw new Error(`gh api ${endpoint} returned a malformed tag name`);
+    const malformed = (why) =>
+        new Error(
+            `gh api ${endpoint} returned a malformed release list: ${why}`,
+        );
+    const body = res.stdout.trim();
+    if (body === '') throw malformed('empty body');
+    let releases;
+    try {
+        releases = JSON.parse(body);
+    } catch {
+        releases = undefined;
+    }
+    if (!Array.isArray(releases)) throw malformed('not a JSON array');
+    let latest;
+    for (const release of releases) {
+        if (release?.draft || release?.prerelease) continue;
+        const tag = release?.tag_name;
+        if (typeof tag !== 'string' || tag === '') {
+            throw malformed('a published release has no tag name');
         }
+        // `default` is a legacy alias for HEAD that the old PZ Studio line
+        // still resolves, and the owner keeps such a release in the workshop
+        // and language template repos. It loses by id today; this line
+        // guards against a re-cut.
+        if (tag === 'default') continue;
+        if (typeof release.id !== 'number') {
+            throw malformed(`release "${tag}" has no numeric id`);
+        }
+        if (!latest || release.id > latest.id) latest = release;
     }
-    if (tag === '' || tag === 'null' || /[\r\n]/.test(tag)) {
-        throw new Error(`gh api ${endpoint} returned a malformed tag name`);
-    }
-    return tag;
+    return latest?.tag_name;
 }
 
 /**
@@ -170,7 +185,7 @@ function fetchLatestReleaseTag(ghRunner, url) {
  * @param {LsRemoteEntry[]} entries parsed `git ls-remote` output
  * @param {'tag' | 'branch'} mode
  * @param {string} [latestTag] tag mode only: tag_name of the repo's latest
- *     GitHub release (see fetchLatestReleaseTag)
+ *     published release (see fetchLatestReleaseTag)
  * @returns {{ sha: string; source: string } | undefined} undefined only in
  *     branch mode when the remote exposes no HEAD/branch; tag mode throws
  *     instead so an inconsistent remote never silently stalls the pin
@@ -248,11 +263,13 @@ function readCurrentPins(runner) {
 
 /**
  * Compare every config entry's resolved pin against the currently pinned
- * sha. Tag-mode entries resolve to the repo's latest GitHub release; a repo
- * with no releases produces a `(no releases)` note and no update, while a
- * gh api failure throws. Branch-mode entries whose pin cannot be resolved
- * are skipped silently. An update is emitted whenever the resolved sha
- * differs from the pinned one (including templates not pinned at all yet).
+ * sha. Tag-mode entries resolve to the repo's latest published release
+ * (non-draft, non-prerelease, highest release id, see fetchLatestReleaseTag);
+ * a repo with no selectable release produces a `(no releases)` note and no
+ * update, while a gh api failure throws. Branch-mode entries whose pin
+ * cannot be resolved are skipped silently. An update is emitted whenever the
+ * resolved sha differs from the pinned one (including templates not pinned
+ * at all yet).
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
  * @param {GhRunner} [ghRunner]
@@ -378,14 +395,15 @@ function purgeSubmoduleRefs(runner, dir) {
 /**
  * Materialize depth-1 pinned checkouts under .template-legacy/. Per config
  * entry the pin is resolved from `git ls-remote` (tag mode: the repo's
- * latest GitHub release via gh api); a repo with no releases or a branch
- * repo whose pin cannot be resolved is skipped with a warning. A missing
- * checkout is initialized via `submodule update --init --depth 1`; a
- * checkout not at the pin is moved there with a depth-1 fetch +
- * `reset --hard`. Every visited checkout is purged of extra
- * refs/reflogs/objects afterwards. Flat rule: no --recursive anywhere, so
- * nested submodule content (e.g. .libraries) is never pulled. Prints a
- * `- Synced <name> (<sha>)` line per move.
+ * latest published release, non-draft, non-prerelease, highest release id,
+ * via gh api); a repo with no selectable release or a branch repo whose pin
+ * cannot be resolved is skipped with a warning. A missing checkout is
+ * initialized via `submodule update --init --depth 1`; a checkout not at
+ * the pin is moved there with a depth-1 fetch + `reset --hard`. Every
+ * visited checkout is purged of extra refs/reflogs/objects afterwards. Flat
+ * rule: no --recursive anywhere, so nested submodule content (e.g.
+ * .libraries) is never pulled. Prints a `- Synced <name> (<sha>)` line per
+ * move.
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
  * @param {GhRunner} [ghRunner]
