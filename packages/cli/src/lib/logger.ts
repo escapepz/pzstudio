@@ -7,6 +7,7 @@ import {
     type PzStudioLogger,
 } from './invocation';
 
+/** @deprecated Use PzStudioLogger, the logger type of createPzStudio, instead. */
 export interface ILogger {
     log(message: string): void;
     info(message: string): void;
@@ -36,6 +37,7 @@ function getTimestamp() {
     return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
 
+/** @deprecated Pass the logger as the logger option of createPzStudio instead. */
 export function setLogger(logger: ILogger | undefined) {
     externalLogger = logger;
 }

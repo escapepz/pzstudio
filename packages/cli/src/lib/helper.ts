@@ -63,6 +63,7 @@ export function migrationHostOptions(): MigrationHostOptions {
 let vscodeWorkspaceSettings: IVsCodeSettings | undefined;
 let vscodeUserSettings: IVsCodeSettings | undefined;
 
+/** @deprecated Pass workspace and user settings as the settings option of createPzStudio instead. */
 export function setVsCodeSettings(
     workspaceSettings?: IVsCodeSettings,
     userSettings?: IVsCodeSettings,
@@ -289,6 +290,7 @@ export function resolveProjectConfigFor(
 let externalProjectDir: string | undefined;
 let projectRootAnchor: string | undefined;
 
+/** @deprecated Pass the project folder as the projectDir option of createPzStudio instead. */
 export function setProjectDir(dir: string | undefined) {
     externalProjectDir = dir;
 }

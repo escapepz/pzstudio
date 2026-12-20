@@ -13,6 +13,15 @@ tool-only releases. Game compatibility is declared separately in
 
 ## [Unreleased]
 
+### Deprecated
+
+- **Four retired exports of `@pzstudio/cli/api` are marked deprecated on their
+  declarations** — `setLogger`, `ILogger`, `setProjectDir` and
+  `setVsCodeSettings` now carry the `@deprecated` tag in the CLI sources, where
+  TypeScript reads it, and the re-exports in `api.ts` no longer quote internal
+  notes. A host passes the same values to `createPzStudio` instead: `logger`,
+  `projectDir` and `settings`.
+
 ### Fixed
 
 - **`pzstudio watch` keeps the first save after its ready line** —
