@@ -1,40 +1,6 @@
 import { vi } from 'vitest';
 import path from 'path';
 
-/**
- * Shared vscode mock for extension unit tests. Import in a test file with:
- *
- *   vi.mock('vscode', async () =>
- *       (await import('../helpers/vscode-mock')).createVscodeMock(),
- *   );
- *   import * as vscode from 'vscode';
- *
- * The factory result IS the mocked module, so tests reach the vi.fn()
- * stubs directly through the imported namespace. URIs are path-only
- * (joinPath on '/'-separated segments); fsPath mirrors the segments with
- * the platform separator so path.dirname/startsWith logic works on every
- * CI OS.
- *
- * Configuration is modeled close enough to the real API that incorrect
- * resource scoping cannot pass silently (UX-05): `getConfiguration(section,
- * resource)` resolves resource-scoped settings through a three-layer store
- * (folder > workspace > global, defined-value semantics — `false`, `''`, `0`
- * are values, not absence). Folder values apply only when the resource lies
- * inside an opened `workspaceFolders` entry; a resource outside every folder
- * (or no resource at all) sees only the workspace and global layers, so no
- * unrelated folder's settings can leak. Tests seed/reset the store through
- * the exported `configurationStore` (also reachable as
- * `vscode.workspace.configurationStore`) and may replace the whole
- * `getConfiguration` implementation with narrower stubs — restoring the
- * faithful model is `mockImplementation(defaultGetConfiguration)`.
- */
-
-/**
- * Three-layer configuration store with section-qualified keys
- * (e.g. 'pzstudio.outdir', 'pzstudio.build.target'). Folder keys are
- * normalized fsPaths; resolution checks every layer with `!== undefined`
- * so defined falsy values win over higher layers.
- */
 export const configurationStore = {
     global: {} as Record<string, unknown>,
     workspace: {} as Record<string, unknown>,
@@ -49,13 +15,6 @@ export const configurationStore = {
 const normalizeFsPath = (p: string): string =>
     p.split(/[\\/]/).filter(Boolean).join(path.sep);
 
-/**
- * The opened workspace folder owning `resource` (longest fsPath prefix,
- * separator-bounded), or undefined when no resource is given or the
- * resource lies outside every opened folder. Real VS Code resolves
- * folder-scoped values exactly this way, so a resource outside the
- * workspace must never see a folder value.
- */
 const owningFolderKey = (resource?: unknown): string | undefined => {
     if (!resource) return undefined;
     const target = normalizeFsPath((resource as { fsPath: string }).fsPath);
@@ -82,11 +41,6 @@ const folderValue = (
         ? undefined
         : configurationStore.folders[folderKey]?.[qualifiedKey];
 
-/**
- * The faithful default `getConfiguration` model bound to
- * `configurationStore`. Exposed so tests that stubbed the whole
- * implementation can restore the resource-aware semantics.
- */
 export function defaultGetConfiguration(section?: string, resource?: unknown) {
     const qualified = (key: string) => (section ? `${section}.${key}` : key);
     const folderKey = owningFolderKey(resource);
@@ -128,7 +82,7 @@ export function defaultGetConfiguration(section?: string, resource?: unknown) {
             target?: number,
         ): Promise<void> {
             const q = qualified(key);
-            if (target === 3 /* ConfigurationTarget.WorkspaceFolder */) {
+            if (target === 3) {
                 const folder = owningFolderKey(resource);
                 if (!folder) {
                     throw new Error(
@@ -144,7 +98,7 @@ export function defaultGetConfiguration(section?: string, resource?: unknown) {
                 return;
             }
             const layer =
-                target === 1 /* ConfigurationTarget.Global */
+                target === 1
                     ? configurationStore.global
                     : configurationStore.workspace;
             if (value === undefined) {
@@ -172,9 +126,6 @@ export function createVscodeMock() {
         static file(fsPath: string): MockUri {
             return new MockUri(fsPath.split(/[\\/]/));
         }
-        // Parse keeps the input verbatim: toString() round-trips the parsed
-        // string (real Uri.toString() re-encodes; tests only need the URL
-        // they parsed back).
         static parse(value: string): { toString(): string } {
             return { toString: () => value };
         }
@@ -244,8 +195,6 @@ export function createVscodeMock() {
             onDidEndTask: vi.fn(() => ({ dispose: vi.fn() })),
         },
         l10n: {
-            // Pass-through with indexed {0} substitution: assertions compare
-            // against the English bundle keys.
             t: (message: string, ...args: (string | number)[]): string =>
                 args.reduce(
                     (acc, arg, i) => acc.replaceAll(`{${i}}`, String(arg)),
@@ -296,13 +245,8 @@ export function createVscodeMock() {
                 readDirectory: vi.fn(),
             },
             getConfiguration: vi.fn(defaultGetConfiguration),
-            // Test-only handle: seed/reset the configuration layers the
-            // section/resource-aware getConfiguration resolves through.
             configurationStore,
             workspaceFolders: [] as Array<{ uri: MockUri; name: string }>,
-            // Per-test knob: seed a workspace folder to pin the watcher-base
-            // resolution (DevSyncController watches the CONTAINING workspace
-            // folder, never the project folder itself). Default: none.
             getWorkspaceFolder: vi.fn(
                 () => undefined as { uri: MockUri; name: string } | undefined,
             ),
