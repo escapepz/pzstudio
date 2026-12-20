@@ -142,8 +142,10 @@ jobs:
                       | sed -nE 's/.*\((.*)\)$/\1/p' \
                       | paste -sd ',' - \
                       | sed 's/,/, /g')
-                  # The index is already staged by update-index; a plain
-                  # commit is enough and no worktree changes may sneak in.
+                  # The index already holds everything the script staged
+                  # (the gitlinks via update-index, the generated
+                  # template-releases module via git add); a plain commit is
+                  # enough and no worktree changes may sneak in.
                   git commit -m "chore(templates): pin .template-legacy ($sources)"
 
             - name: Force-push the PR branch

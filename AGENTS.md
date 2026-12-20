@@ -39,8 +39,9 @@ On Windows 10:
   `.libraries` inside `.template-project` must not be pulled in this repo (the
   submodules are shallow, `shallow = true` in `.gitmodules`). After
   merging a `template-pin` PR run the sync again; plain
-  `git submodule update` deepens history — do not use it. An existing
-  full-history checkout converts once:
+  `git submodule update` deepens history — do not use it. The pin script
+  also writes `packages/core/src/template-releases.ts` — never edit it by
+  hand. An existing full-history checkout converts once:
   `git submodule deinit -f .template-legacy`, delete
   `.git/modules/template-legacy*`, then run the sync once.
 

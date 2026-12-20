@@ -83,7 +83,7 @@ Write contract:
 ```
 {
   "templates": {
-    "project":  { "url": "https://github.com/escapepz/...git", "ref": "42.21.0" },
+    "project":  { "url": "https://github.com/escapepz/...git", "ref": "<the release bundled with this PZ Studio version>" },
     "mod":      { … }, "workshop": { … }, "language": { … }
   },
   "useSymlinks": true,
