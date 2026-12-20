@@ -181,10 +181,12 @@ describe('CLI-GATE: real binary contract suite', () => {
                     cwd: workspace.dir,
                     home: workspace.home,
                 });
-                // The ready line now prints after the watcher attach, so the
-                // race this beat worked around is fixed; the beat stays for
-                // the POSIX-only path and covers the remaining start-up
-                // steps before the handler is in place.
+                // The SIGINT handler is installed only after the initial
+                // build and the watcher attach, so a signal sent earlier
+                // kills the child with Node's default SIGINT death (exit
+                // code null). The ready line prints after the attach; the
+                // beat that follows covers the remaining start-up steps
+                // before the handler is in place.
                 await spawned.waitFor(
                     ({ stderr }) => stderr.includes('Watching for changes'),
                     30000,

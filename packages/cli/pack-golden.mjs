@@ -413,9 +413,9 @@ if (!IS_POSIX) {
             check('watch initial full build settled', settled);
 
             if (settled && child.exitCode === null) {
-                // The ready line now prints after the watcher attach, so the
-                // race this loop worked around is fixed; the loop stays for
-                // the POSIX-only path.
+                // The ready line prints after the watcher attach, so a probe
+                // written after it is seen; the touch loop below (touch until
+                // a batch syncs) stays because this path is POSIX-only.
                 const readyOk = await waitFor(
                     () => output.includes('Watching for changes'),
                     90000,
