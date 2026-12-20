@@ -39,7 +39,7 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> Starting : toggle (phase idle)
     Starting --> Starting : stop() queues a request<br/>(state stays starting)
-    Starting --> Syncing : session.start(['main','development'])<br/>+ watcher created
+    Starting --> Syncing : watcher created, then session.start(['main','development'])<br/>+ session published
     Starting --> Stopping : start settles with a queued stop —<br/>controller.stop() runs immediately
     Starting --> Idle : start failure → lastError retained
     Syncing --> Syncing : watcher events → pending[] → debounce 300ms → apply(batch)
@@ -57,12 +57,15 @@ stateDiagram-v2
 2. **Start** (`devsync.ts:96-143`): guarded by `active || starting`
    (re-entrant starts are silently ignored — the controller's own guard,
    kept in place as the second line of defense behind the command's
-   phase gate). `session.start(['main', 'development'])` runs the **initial
-   full build of both outputs** inside the command's progress window. A
-   `FileSystemWatcher` with `RelativePattern(projectDir, '**/*')` is created
-   before that build and observes create/change/delete from then on: a change
-   seen while the build runs is applied right after it, and the two ready
-   lines print only once the session is wired.
+   phase gate). A `FileSystemWatcher` is created first, based on the
+   workspace folder that contains the project, and on the project folder
+   itself only when no workspace folder claims it
+   (`RelativePattern(base, '**/*')`, `devsync.ts:89-96`); it observes
+   create/change/delete from then on. `session.start(['main',
+   'development'])` then runs the **initial full build of both outputs**
+   inside the command's progress window: a change seen while the build
+   runs is applied right after it, and the two ready lines print only once
+   the session is wired.
 3. **Event feed** (`devsync.ts:167-215`): every event is appended to
    `pending` as a `FileDelta`; a single timer flushes after
    **`WATCH_DEBOUNCE_MS` = 300 ms** (value re-exported from
@@ -108,9 +111,9 @@ one piece of logic of its own — the **queued-stop protocol** — and no second
 start-guard (the controller keeps its own re-entrancy guard).
 
 **Queued-stop protocol** (`devSyncState.ts:164-175,199-220`): the controller
-alone cannot survive a stop during its initial build — `controller.start()`
-assigns session and watcher only after its await settles, so a `stop()` in
-that window would be silently overwritten and the session would survive.
+honors a stop that lands during its initial build (`controller.start()`
+publishes nothing after it), but only the manager owns the phase, and a
+start that settles after a stop was requested must not land `syncing`.
 The manager therefore treats a stop while `starting` as a request only (the
 state stays `starting`); when the start settles, it runs `controller.stop()`
 IMMEDIATELY and lands `idle` — the state path is starting → (start settles)

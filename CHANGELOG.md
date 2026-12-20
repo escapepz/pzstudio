@@ -18,7 +18,9 @@ tool-only releases. Game compatibility is declared separately in
 - **`pzstudio watch` keeps the first save after its ready line** —
   `Watching for changes...` now prints once the file watcher is attached. It
   printed at the end of the first build, before the attach, so a save made in
-  between was synced only by the next one.
+  between was synced only by the next one. The change is API-wide:
+  `BuildSession.start()` no longer logs that line, so a host of
+  `studio.createDevSync()` from `@pzstudio/cli/api` must print it itself.
 
 ## [CLI 0.42220.1 / Extension 0.42220.1] - 2026-11-21
 
