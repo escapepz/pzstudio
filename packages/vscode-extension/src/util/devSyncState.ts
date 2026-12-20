@@ -13,12 +13,6 @@ export interface DevSyncState {
     lastError?: string;
 }
 
-/**
- * Stops the development sync of one project before a command writes the same
- * output. `haltProject` resolves `true` when this call took a starting or
- * syncing run of that project to idle, and `false` when there was nothing to
- * stop or a stop was already in progress.
- */
 export interface DevSyncStopper {
     haltProject(projectFsPath: string): Promise<boolean>;
 }
@@ -140,12 +134,6 @@ export class DevSyncManager implements vscode.Disposable, DevSyncStopper {
         this.service.resetToIdle();
     }
 
-    /**
-     * Stops the sync and resolves once the manager is idle, so a command can
-     * write the output no session still holds. A start still in flight is
-     * awaited, not cut short as `dispose()` cuts it; its failure is the watch
-     * command's to report.
-     */
     async halt(): Promise<void> {
         await this.haltRun();
     }
@@ -197,13 +185,6 @@ export class DevSyncManager implements vscode.Disposable, DevSyncStopper {
         this.service.beginSyncing(projectTitle);
     }
 
-    /**
-     * The halt itself; resolves `true` when this call took a `syncing` run to
-     * idle. Of two callers that awaited the same start, only the one whose
-     * `stop()` finds the run still `syncing` reports it — the other's stop is
-     * a no-op, whatever the first stop's own timing. A stop queued during the
-     * start runs before this call resumes, so it is not this call's either.
-     */
     private async haltRun(): Promise<boolean> {
         if (this.service.state.phase === 'starting') {
             await this.startPromise?.catch(() => undefined);
