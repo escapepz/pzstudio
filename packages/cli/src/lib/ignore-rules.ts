@@ -1,7 +1,3 @@
-/**
- * The one entry parser of the CLI's ignore consumers — the scaffold filter
- * and the rename walk — so the two cannot drift apart.
- */
 export function parseIgnoreEntries(content: string): string[] | null {
     const lines = content
         .split(/\r?\n/)

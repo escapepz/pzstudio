@@ -1,23 +1,11 @@
 #!/usr/bin/env node
-/**
- * pack-smoke.mjs — REL-2
- *
- * Isolated smoke test for the packed @pzstudio/cli artifact.
- * Runs in an OS-temp project (never under the repo) so the install has
- * no access to ancestor node_modules / workspaces.
- *
- * Every check runs against the exact tarball bytes produced by
- * pack-artifact.mjs — this script never packs anything itself.
- *
- * Usage: node pack-smoke.mjs <exact-tgz>
- */
 
 import { execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createRequire } from 'module';
 import { join, resolve, dirname } from 'path';
 
-const SCRIPT_DIR = dirname(process.argv[1]); // dir of pack-smoke.mjs = packages/cli/
+const SCRIPT_DIR = dirname(process.argv[1]);
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..');
 
 const TGZ = process.argv[2];
@@ -32,8 +20,6 @@ if (!existsSync(TGZ)) {
 }
 
 const require = createRequire(import.meta.url);
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
 
 function run(cmd, opts = {}) {
     const defaults = { stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8' };
@@ -65,15 +51,11 @@ function tmpDir(label) {
     }
 }
 
-// ─── Isolated HOME ──────────────────────────────────────────────────────────
-
-// The smoke process runs with an isolated HOME so nothing can touch the
-// real ~/.pzstudio; its existence is snapshotted and re-checked at the end.
 const os = require('os');
 const ISOLATED_HOME = tmpDir('home');
 const ISOLATED_USERPROFILE = ISOLATED_HOME;
-const ISOLATED_HOMEDRIVE = ISOLATED_HOME.slice(0, 2); // e.g. "C:"
-const ISOLATED_HOMEPATH = ISOLATED_HOME.slice(2); // e.g. "\..."
+const ISOLATED_HOMEDRIVE = ISOLATED_HOME.slice(0, 2);
+const ISOLATED_HOMEPATH = ISOLATED_HOME.slice(2);
 
 const REAL_PZSTUDIO = join(os.homedir(), '.pzstudio');
 const REAL_PZSTUDIO_EXISTS_BEFORE = existsSync(REAL_PZSTUDIO);
@@ -89,12 +71,8 @@ console.log('=== Isolated environment ===');
 console.log(`ISOLATED_HOME: ${ISOLATED_HOME}`);
 console.log(`Real  HOME:   ${os.homedir()}`);
 
-// ─── Project directory ───────────────────────────────────────────────────────
-
 const TMP_PROJECT = tmpDir('project');
 console.log(`\nTMP project: ${TMP_PROJECT}`);
-
-// ─── Tests ──────────────────────────────────────────────────────────────────
 
 let passed = 0;
 let failed = 0;
@@ -112,8 +90,6 @@ function check(label, condition) {
 function section(name) {
     console.log(`\n── ${name} ──`);
 }
-
-// ─── 1. Install ─────────────────────────────────────────────────────────────
 
 section('Install');
 
@@ -172,8 +148,6 @@ if (installed && existsSync(INSTALLED_PKG)) {
     );
 }
 
-// ─── 2. Bin smoke ───────────────────────────────────────────────────────────
-
 section('Bin smoke');
 
 const CLI_BIN = join(INSTALLED_PKG, 'dist', 'index.js');
@@ -207,23 +181,16 @@ check(
     })(),
 );
 
-// Pure invocation scaffolds the user config in the isolated home
-// (d17-U5 contract, pinned by c6d375e0a: every front-door invocation
-// ensures ~/.pzstudio/config.json exists — silent, fast, quiet stdout)
 check(
     'pure invocation scaffolds ~/.pzstudio/config.json',
     existsSync(join(ISOLATED_HOME, '.pzstudio', 'config.json')),
 );
-
-// ─── 3. Library (/api) smoke ────────────────────────────────────────────────
 
 section('Library (/api) smoke');
 
 const API_FILE = join(INSTALLED_PKG, 'dist', 'api.js');
 check('dist/api.js exists', existsSync(API_FILE));
 
-// require("@pzstudio/cli/api") must resolve through the exports map from
-// the consuming project (spawned node with cwd = TMP_PROJECT).
 const apiProbe = join(TMP_PROJECT, 'api-probe.cjs');
 writeFileSync(
     apiProbe,
@@ -255,8 +222,6 @@ check(
     })(),
 );
 
-// Negative: requiring the package root must be rejected. There is no
-// supported package-root library import — "." is not in the exports map.
 const rootProbe = join(TMP_PROJECT, 'root-require.cjs');
 writeFileSync(
     rootProbe,
@@ -288,13 +253,8 @@ check(
     })(),
 );
 
-// ─── 4. Embedded artifact smoke ─────────────────────────────────────────────
-
 section('Embedded artifact smoke');
 
-// The /api bundle must create a real project with --offline, proving that
-// __dirname-relative resources (.template-legacy, scripts) survive
-// bundling on the embedder surface — the path the VS Code host uses.
 const embeddedProbe = join(TMP_PROJECT, 'embedded-new.cjs');
 writeFileSync(
     embeddedProbe,
@@ -328,7 +288,6 @@ check(
     })(),
 );
 
-// The bin path (index.js bundle) proves the same for the executable surface.
 check(
     'pzstudio new "BinSmokeMod" --offline creates a project (bin surface)',
     (() => {
@@ -346,14 +305,8 @@ check(
     })(),
 );
 
-// ─── 5. Type consumer ────────────────────────────────────────────────────────
-
 section('Type consumer (NodeNext TS)');
 
-// A real isolated compile: a strict NodeNext consumer importing the four
-// headline functions from @pzstudio/cli/api must typecheck cleanly with
-// no dependencies other than the installed package (skipLibCheck off, so
-// the vendored declarations are exercised too).
 const consumerTs = join(TMP_PROJECT, 'consumer.ts');
 writeFileSync(
     consumerTs,
@@ -410,8 +363,6 @@ check(
     })(),
 );
 
-// ─── 6. Packlist assertions ─────────────────────────────────────────────────
-
 section('Packlist assertions');
 
 // Read the packlist straight from the exact tarball — no second npm pack.
@@ -466,14 +417,11 @@ for (const fp of forbiddenPatterns) {
     const found = [...filePaths].some((p) => p.startsWith(fp));
     check(`packlist excludes ${fp}`, !found);
 }
-// tsc intermediates must not ship — only declarations survive in dist/lib
 const libJs = [...filePaths].filter((p) => /^dist\/lib\/.*\.js$/.test(p));
 check(
     'packlist excludes dist/lib/*.js (tsc intermediates)',
     libJs.length === 0,
 );
-
-// ─── Cleanup ────────────────────────────────────────────────────────────────
 
 section('Cleanup');
 
@@ -489,8 +437,6 @@ check(
     'real ~/.pzstudio untouched by the smoke run',
     existsSync(REAL_PZSTUDIO) === REAL_PZSTUDIO_EXISTS_BEFORE,
 );
-
-// ─── Summary ────────────────────────────────────────────────────────────────
 
 console.log(`\n${'─'.repeat(50)}`);
 console.log(`Smoke result: ${passed} passed, ${failed} failed`);

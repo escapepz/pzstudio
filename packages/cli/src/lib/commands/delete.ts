@@ -46,8 +46,6 @@ export function deleteCmd(modId: string) {
     const projectConfigPath = join(projectPath, 'project.json');
     const modPath = join(projectPath, modId);
 
-    // Validation refuses such an id on read; this belt keeps a delete that
-    // gets past it from removing anything outside the project.
     const relativeModPath = relative(projectPath, modPath);
     if (
         relativeModPath === '' ||

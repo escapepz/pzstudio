@@ -148,14 +148,7 @@ export async function runInvocationLifecycle(
     facade: LifecycleFacade,
 ): Promise<void> {
     try {
-        // d22-B6: every front-door invocation (including --version and help,
-        // which never reach the per-command migrate step) leaves the
-        // ~/.pzstudio config scaffold in place. Fast and silent on the
-        // happy path: an existing config.json is left untouched.
         ensureGlobalConfigScaffold();
-        // d24-F1: the offline legacy-fallback summary warns once per
-        // invocation, so a fresh `new` bootstrap reports a single honest
-        // line instead of one duplicate warn per template category.
         resetOfflineFallbackSummary();
         resetGlobalConfigFallbackNotice();
         facade.writeInteractionMode(ctx.interactionMode);

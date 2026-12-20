@@ -358,11 +358,6 @@ function getEmbeddedTemplateDir(
     return join(globalLegacyDir, `.template-${category}`);
 }
 
-// d24-F1: a fresh offline machine falls back to the bundled legacy
-// templates once per category (project/mod/workshop/language); the old
-// per-call warn repeated the same line 4x during one `new` bootstrap.
-// The invocation lifecycle resets the flag so every invocation still
-// gets its own single honest summary.
 const OFFLINE_FALLBACK_SUMMARY =
     'Template caches unavailable offline; bootstrapped from the bundled legacy templates.';
 
@@ -378,8 +373,6 @@ function noteOfflineLegacyFallback(io?: IoScope | undefined): void {
     emitWarn(io, OFFLINE_FALLBACK_SUMMARY);
 }
 
-// One invocation reads the global config several times; each read of a file
-// it cannot use falls back to the defaults, and only the first says so.
 let globalConfigFallbackNoted = false;
 
 export function resetGlobalConfigFallbackNotice(): void {
@@ -616,8 +609,6 @@ export function writeGlobalConfig(config: GlobalConfig): void {
         }
     }
 
-    // The pid keeps two writers apart: the CLI and the extension host can
-    // save the config at the same time.
     const content = JSON.stringify(config, null, 4);
     const tempPath = `${configPath}.${process.pid}.tmp`;
     try {

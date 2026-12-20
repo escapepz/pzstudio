@@ -584,15 +584,9 @@ type IgnoreScope = {
     isIgnored: (path: string) => boolean;
 };
 
-/**
- * The files under `root` that a mod-id rewrite may touch: the text files
- * (no NUL byte and valid UTF-8 in the first 8 KB) outside `.git` entries and
- * links, minus what the folder's own `.gitignore` / `.pzstudioignore` match.
- */
 export function collectRewritableFiles(root: string): string[] {
     const files: string[] = [];
     const walk = (dir: string, inherited: IgnoreScope | undefined): void => {
-        // The closest directory carrying rules decides, as for the scaffold copy.
         const rules = readIgnoreRules(dir);
         const scope = rules
             ? { dir, isIgnored: createIgnoreMatcher({ '': rules }).isIgnored }

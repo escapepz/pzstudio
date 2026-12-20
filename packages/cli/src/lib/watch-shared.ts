@@ -84,7 +84,7 @@ export function isWatchPathIgnored(
 ): boolean {
     const rel = relative(projectPath, target);
     if (rel === '') return false;
-    if (rel.startsWith('..')) return true; // outside the project
+    if (rel.startsWith('..')) return true;
     const ignoredRoots = deploymentRoot ? [outDir, deploymentRoot] : [outDir];
     for (const root of ignoredRoots) {
         const rootRel = relative(projectPath, root);
