@@ -20,7 +20,6 @@ vi.mock('fs', async () => {
 const cleanupDirs: string[] = [];
 
 afterEach(() => {
-    // The refusal of a case is spent by then; forward to the real rename again.
     vi.mocked(fs.renameSync).mockReset();
     for (const dir of cleanupDirs) {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -36,8 +35,6 @@ describe('atomicWriteJson on the real filesystem', () => {
         const oldContent = JSON.stringify({ title: 'old' }, null, 4);
         fs.writeFileSync(target, oldContent);
 
-        // The writer swallows every error from renameSync, so what the
-        // refused rename saw is recorded here and asserted below.
         let targetAtRename: string | null | undefined;
         vi.mocked(fs.renameSync).mockImplementationOnce(() => {
             targetAtRename = fs.existsSync(target)

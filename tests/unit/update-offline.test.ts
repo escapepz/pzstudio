@@ -7,11 +7,6 @@ import { setInvocationOptions } from '../../packages/cli/src/lib/args';
 import { setCliIO, type CliIO } from '../../packages/cli/src/lib/parser';
 import type { TemplateTransport } from '@pzstudio/platform';
 
-// d24-F4: on an offline machine every category's cache refresh fails to
-// reach the remote and resolution falls back to the bundled legacy
-// templates. The envelope must not claim state 'updated' (nothing was
-// refreshed) and the human lines must agree with the envelope. Exit 0 is
-// kept: the offline fallback is a designed outcome.
 function offlineTransport(): TemplateTransport {
     return {
         name: 'git',
@@ -83,8 +78,6 @@ describe('update — honest offline per-category states (d24-F4)', () => {
     it('the all-updated online run keeps the success summary line', async () => {
         setTemplateTransport(offlineTransport());
         setInvocationOptions({});
-        // Simulate online: caches resolve straight from the (valid) cache
-        // dir, so every category reports 'updated'.
         const onlineTransport: TemplateTransport = {
             name: 'git',
             isCacheValid: (dir) => dir.includes('templates'),

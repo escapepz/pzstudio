@@ -454,7 +454,7 @@ describe('templateManager - config and resolution', () => {
             expect(written.useSymlinks).toBe(true);
             expect(written.templates.project.url).toBe('old');
             expect(written.templates.mod).toBeDefined();
-            expect(written.outdir).toBe('backup-outdir'); // Migration stamp
+            expect(written.outdir).toBe('backup-outdir');
         });
     });
 });

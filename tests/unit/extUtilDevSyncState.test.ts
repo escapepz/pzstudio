@@ -571,8 +571,6 @@ describe('DevSyncManager (UX-15 Task 2)', () => {
                 errors: [] as string[],
             })),
         );
-        // The engine's session.stop() awaits its queue, so an in-flight
-        // apply finishes before the stop does; the fake keeps that order.
         asMock(session.stop).mockImplementation(() => inflight);
         const studio = studioStub(session);
         const controller = new DevSyncController(
@@ -740,9 +738,6 @@ describe('DevSyncManager (UX-15 Task 2)', () => {
         expect(service.state).toEqual({ phase: 'idle' });
     });
 
-    // The result must not depend on how fast the first stop settles, so the
-    // same two calls are checked under the real controller and under a
-    // controller whose stop resolves at once.
     const twoHaltsDuringStarting = async (
         makeController: (
             start: () => Promise<void>,

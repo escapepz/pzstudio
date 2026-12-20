@@ -168,17 +168,6 @@ describe('generateWorkshopVdf', () => {
     });
 });
 
-/**
- * d22-B1/d24-B1 pin: the help text documents eight VALUE flags for
- * workshop-vdf (--item/--out/--login/--id/--appid/--title/--visibility/
- * --changenote), and both sweep personas follow it verbatim — nova day22
- * step 50 (`pzstudio workshop-vdf --item <mainItemDir>`) and wren day24
- * step 44 (`--item <devItemDir>`). With the flags declared without
- * takesValue the value lands as a positional and the parser refuses with
- * exit 2 ("too many arguments ... expected 0 but got 1"), making the
- * documented per-item workflow impossible exactly when an agent follows
- * help text. These pins cover the documented surface end to end.
- */
 describe('workshop-vdf command surface (d22-B1/d24-B1)', () => {
     const VERSION_STUB = '9.9.9-test';
     const DOCUMENTED_VALUE_FLAGS = [
@@ -290,9 +279,6 @@ describe('workshop-vdf command surface (d22-B1/d24-B1)', () => {
         });
         setCliIO({ stdout: () => {}, stderr: () => {} });
 
-        // The documented per-item invocation (nova day22 step 50 / wren
-        // day24 step 44): must exit 0 and write <dist>/<Item>.workshop.vdf.
-        // (--project is the embedded-mode equivalent of nova's cwd.)
         await expect(
             runCLI(
                 'workshop-vdf',

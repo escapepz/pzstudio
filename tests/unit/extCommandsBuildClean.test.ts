@@ -264,7 +264,7 @@ describe.each(['build', 'clean'] as const)(
                 dir: new UriCtor(['one']),
             });
             await handler(undefined);
-            pick.mockResolvedValueOnce(undefined); // next invocation cancelled
+            pick.mockResolvedValueOnce(undefined);
             await handler(undefined);
 
             expect(studio.run).toHaveBeenCalledTimes(1);

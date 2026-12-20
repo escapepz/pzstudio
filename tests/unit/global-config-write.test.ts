@@ -29,8 +29,6 @@ vi.mock('fs', async () => {
     };
 });
 
-// tests/setup/vitest.setup.ts points os.homedir() at a fresh temp home for
-// every test, so getConfigDir() never reaches the real ~/.pzstudio.
 const configDir = (): string => join(homedir(), '.pzstudio');
 const configPath = (): string => getConfigPath();
 const tempPath = (): string => `${configPath()}.${process.pid}.tmp`;

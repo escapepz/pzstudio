@@ -1878,9 +1878,6 @@ describe('BuildSession rebuilds a vanished output root', () => {
         const { host, logs } = createHost(failingFs, config);
         const session = new BuildSession(host);
         await session.start();
-        // The outdir is inside the mod's source folder, so every rebuild also
-        // copies what already lies there under its own mod copy. The item's own
-        // files are the ones not below that second `nested-out`.
         const ownFiles = (): string[] =>
             outputKeys(mainRoot).filter(
                 (key) => !key.slice(mainRoot.length).includes('/nested-out/'),
@@ -1970,8 +1967,6 @@ describe('BuildSession rebuilds a vanished output root', () => {
         await session.start();
         await fs.delete(MAIN_OUT, { recursive: true });
         await fs.writeText(HELLO_LUA, 'print("v2")');
-        // project.json has changed on disk, but its own delta has not reached
-        // the session yet: only the rebuild's fresh plan input sees the outdir.
         setConfig({ ...config, outdir: '/moved' });
         lockWorkshopTxt = true;
 

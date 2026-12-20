@@ -35,8 +35,6 @@ describe('renameCmd', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        // A refusal a failed case left queued would hit the next case's
-        // first rename.
         vi.mocked(fs.renameSync).mockReset();
         setInvocationOptions({ yes: true });
         vi.mocked(projectDir).mockReturnValue('/proj' as any);
@@ -180,7 +178,6 @@ describe('renameCmd', () => {
     });
 
     it('rolls the folder back when project.json cannot be written', () => {
-        // Rewritable content, so the write assertion can fail.
         vi.mocked(fs.readFileSync).mockReturnValue('old_mod says hi' as any);
         vi.mocked(updateProjectConfig).mockImplementationOnce(() => {
             throw new Error('EACCES: permission denied, open project.json');

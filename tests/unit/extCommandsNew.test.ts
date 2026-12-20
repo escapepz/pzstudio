@@ -410,8 +410,8 @@ describe('New Project commands', () => {
 
         registerNewCommands(context, execute);
         await commandHandler('pzstudio.new')();
-        await commandHandler('pzstudio.new')(); // failed engine run
-        await commandHandler('pzstudio.new')(); // genuine success
+        await commandHandler('pzstudio.new')();
+        await commandHandler('pzstudio.new')();
 
         expect(execute).toHaveBeenCalledTimes(2);
         expect(context.workspaceState.update).toHaveBeenCalledTimes(1);

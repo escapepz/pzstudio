@@ -559,8 +559,6 @@ describe('a global config the CLI cannot use', () => {
     it('a corrupt config warns once per command and never on --version', async () => {
         const body = seedConfig('{ bad');
         const projA = makeProjectDir();
-        // A real CLI process starts without a usage recorder, so its span is
-        // the first read of the config; the in-process singleton caches it.
         resetUsageRecorder();
         const captured = captureIO();
 
@@ -612,7 +610,7 @@ describe('host-default transport probe timing', () => {
         spawnSyncCalls.length = 0;
 
         await runCLI(undefined, undefined, { flags: [] });
-        await runCLI('help'); // help command
+        await runCLI('help');
         await expect(
             runCLI('build', [], { flags: ['--wat'] }),
         ).rejects.toBeInstanceOf(CliUsageError);
@@ -665,7 +663,7 @@ describe('host-default transport probe timing', () => {
         expect(spawnSyncCalls).toEqual([]);
 
         expect(['git', 'fetch']).toContain(first.name);
-        expect(['git', 'fetch']).toContain(second.name); // use → fresh probe
+        expect(['git', 'fetch']).toContain(second.name);
         expect(spawnSyncCalls).toHaveLength(2);
 
         expect(first.isCacheValid(path.join('does', 'not', 'exist'))).toBe(

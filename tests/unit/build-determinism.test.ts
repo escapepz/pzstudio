@@ -12,18 +12,6 @@ import { setLogger } from '../../packages/cli/src/lib/logger';
 import { setCliIO } from '../../packages/cli/src/lib/parser';
 import { OUTPUT_MARKER_FILENAME } from '../../packages/core/src/output-marker';
 
-/**
- * d24-B5 pin: the clean/rebuild determinism invariant. Wren day24 step 59
- * asserted a byte-equal rebuild modulo the ownership marker and observed a
- * diff — the root cause is the harness sequence (the pre-clean dist still
- * carried the dev item built earlier with --both and lacked a mod added to
- * project.json after the last build; a plain rebuild reproduces the main
- * item only), NOT product byte nondeterminism. These pins lock the product
- * invariant end to end on a real filesystem: build → clean → rebuild with
- * a stable target is byte-identical for every file and directory, and the
- * ownership marker's only allowed change is its createdAt.
- */
-
 vi.mock(
     '../../packages/cli/src/lib/templateManager',
     async (importOriginal) => {
@@ -46,7 +34,6 @@ function sha256(content: Buffer): string {
     return createHash('sha256').update(content).digest('hex');
 }
 
-/** Harness walkItem shape: a FIXED item dir plus a POSIX-style rel path. */
 function walkItem(
     itemDir: string,
     rel: string,
@@ -84,7 +71,6 @@ function scanDist(distRoot: string): DistManifest {
     return manifest;
 }
 
-/** The day-24/harness diff: byte-equal modulo the ownership marker. */
 function diffManifests(a: DistManifest, b: DistManifest): string[] {
     const problems: string[] = [];
     const namesA = Object.keys(a.items).sort();
@@ -190,7 +176,6 @@ function seedProjectAndTemplate(): void {
     );
 }
 
-/** Every marker field except createdAt must be identical across builds. */
 function expectMarkerStableExceptCreatedAt(
     distRootA: string,
     distRootB: string,

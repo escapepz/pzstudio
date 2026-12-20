@@ -319,8 +319,6 @@ describe('Helper Library', () => {
             const filePath = 'project.json';
             const updated = { title: 'New' };
 
-            // fs is mocked, so the file is what the mocks say: the target
-            // is there until rmSync removes it.
             const removed = new Set<string>();
             vi.mocked(fs.rmSync).mockImplementation((p) => {
                 removed.add(String(p));
@@ -329,8 +327,6 @@ describe('Helper Library', () => {
                 (p) => !removed.has(String(p)),
             );
 
-            // The writer swallows every error from renameSync, so the state
-            // at the rename is recorded here and asserted after the call.
             let targetAtRename: boolean | undefined;
             vi.mocked(fs.renameSync).mockImplementationOnce(() => {
                 targetAtRename = fs.existsSync(filePath);
