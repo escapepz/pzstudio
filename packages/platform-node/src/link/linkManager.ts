@@ -18,8 +18,8 @@ export type StatsLike = {
 /**
  * The slice of `node:fs/promises` the link manager consumes. Node hosts
  * pass `fs.promises` directly; tests inject fakes. `realpath`/`readdir`
- * are not used by the inspection cascade — they exist for Task 2's attach
- * and detach maintenance, which shares this seam.
+ * are not used by the inspection cascade — they exist for attach and
+ * detach maintenance, which shares this seam.
  */
 export type LinkFs = {
     lstat(p: string): Promise<StatsLike>;
