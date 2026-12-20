@@ -408,6 +408,47 @@ describe('DevSyncController (unit, stubbed studio)', () => {
         await controller.dispose();
     });
 
+    it('a stop() that lands while the ignore rules are read is honored: the first build never runs', async () => {
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+        let rulesRead!: () => void;
+        const rules = new Promise<void>((resolve) => {
+            rulesRead = resolve;
+        });
+        const readRules = api.readIgnoreRulesForDir;
+        vi.spyOn(api, 'readIgnoreRulesForDir').mockImplementation(
+            async (...args: Parameters<typeof readRules>) => {
+                await rules;
+                return readRules(...args);
+            },
+        );
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() =>
+            expect(api.readIgnoreRulesForDir).toHaveBeenCalledTimes(1),
+        );
+        await controller.stop();
+        rulesRead();
+        await starting;
+
+        expect(session.start).not.toHaveBeenCalled();
+        expect(session.stop).not.toHaveBeenCalled();
+        expect(controller.active).toBe(false);
+        expect(
+            logger.calls.filter((c) =>
+                String(c.message).includes('Watching for changes'),
+            ),
+        ).toEqual([]);
+
+        // The aborted start leaves the controller free for the next one.
+        await controller.start('/proj');
+        expect(session.start).toHaveBeenCalledTimes(1);
+        expect(controller.active).toBe(true);
+        await controller.dispose();
+    });
+
     it('start failure warns through the instance logger, stops the half-start and rethrows', async () => {
         const session = fakeSession();
         asMock(session.start).mockRejectedValue(new Error('boom'));

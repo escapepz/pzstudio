@@ -125,6 +125,11 @@ export class DevSyncController implements vscode.Disposable {
             this.watcher = watcher;
 
             await this.refreshIgnoreRules(projectDir);
+            if (!this.watcher) {
+                // stop() ran while the ignore rules were read: the first build
+                // is skipped, and a session that never started needs no stop.
+                return;
+            }
             await session.start(['main', 'development']);
             if (!this.watcher) {
                 // stop() ran while the build ran: this start is not revived.
