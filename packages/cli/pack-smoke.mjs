@@ -397,10 +397,7 @@ const requiredFiles = [
 for (const rf of requiredFiles) {
     check(`packlist contains ${rf}`, filePaths.has(rf));
 }
-const requiredPrefixes = [
-    'dist/.template-legacy/',
-    'dist/vendor/', // vendored declarations (REL-1C self-containment)
-];
+const requiredPrefixes = ['dist/.template-legacy/', 'dist/vendor/'];
 for (const rp of requiredPrefixes) {
     const found = [...filePaths].some((p) => p.startsWith(rp));
     check(`packlist contains ${rp}*`, found);
