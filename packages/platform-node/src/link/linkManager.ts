@@ -1,31 +1,3 @@
-/**
- * Workshop link manager — inspection cascade + attach/detach maintenance.
- *
- * Model B keeps every build output in `dist\<Item>` and exposes it to the
- * game as `Workshop\<Item>` — an NTFS junction on Windows, a symlink
- * elsewhere. `inspectWorkshopLink` classifies the current state of one such
- * link so hosts (the CLI build command, doctor, the extension health view)
- * can decide what to do without doing filesystem probes themselves: all
- * I/O goes through the injectable `LinkFs` seam, every outcome is one of
- * the `LinkState` values, and every failure a caller reacts to carries a
- * stable ERR_* code in `detail`.
- *
- * `attachWorkshopLink` / `detachWorkshopLink` implement the attachment
- * rules on top of the cascade. Their contract principle: never mutate
- * files *through* the workshop path `W`. The mutation seam (`RealFs`) has
- * no rm/recursive operation at all — the only writes it can express are
- * `symlink(D, W, type)` (attach), `unlink(W)` (detach/relink), `rmdir(W)`
- * on a verified-empty real dir (auto-replace) and `rename(W, backup)`
- * (explicit backup). Every failure is surfaced in the result (`detail`
- * carries the errno), never thrown past the caller — a link problem must
- * never flip a build's exit code.
- *
- * The cascade is deliberately reparse-tag blind: Node reports junctions and
- * symlinks alike through `isSymbolicLink()`, and entries backed by other
- * reparse tags cannot be told apart reliably — so the only things ever
- * consulted are the `isSymbolicLink()`/`isDirectory()` predicates, the
- * readlink target, and the dev/ino identity of `W` vs `D`.
- */
 import {
     join as pathJoin,
     posix as pathPosix,
@@ -84,8 +56,7 @@ export interface InspectWorkshopLinkOptions {
      * (e.g. `{ projectId }`) when `D` belongs to this project, undefined
      * when the marker is missing or names another project. Defaults to
      * "marker absent", which makes every target-matching link report
-     * UNOWNED_TARGET — safe until Task 3/4 wire the real reader. Called
-     * with `D` only, never with `W`.
+     * UNOWNED_TARGET. Called with `D` only, never with `W`.
      */
     readMarker?: (distDir: string) => Promise<unknown>;
 }
@@ -183,7 +154,6 @@ export type DetachResult = {
 
 const LONG_PATH_PREFIX = '\\\\?\\';
 
-/** Extracts the errno `code` from a thrown value, when present. */
 function errnoOf(error: unknown): string | undefined {
     if (typeof error === 'object' && error !== null) {
         const code = (error as { code?: unknown }).code;

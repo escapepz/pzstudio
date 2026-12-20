@@ -1,11 +1,3 @@
-/**
- * Node.js implementation of the @pzstudio/platform filesystem contract.
- *
- * URIs are opaque strings for the core; this adapter accepts both
- * `file://` URIs and plain absolute paths and translates them to Node
- * paths. Errors surface as native fs errors — the core never interprets
- * them beyond "the operation failed".
- */
 import { promises as fs } from 'fs';
 import { dirname } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
