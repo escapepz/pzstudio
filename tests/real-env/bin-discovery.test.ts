@@ -3,12 +3,6 @@ import path from 'path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { RealEnvWorkspace, hasLegacyTemplates } from '../helpers/real-env';
 
-/**
- * Real-environment tests for fail-closed project discovery (CLI-5): the
- * spawned binary must locate projects through the -C/--project anchor and
- * walk-up, and must fail closed with the structured discovery error when no
- * project.json exists — never pretend the start directory is a project.
- */
 describe('real env: project discovery contract', () => {
     let workspace: RealEnvWorkspace;
 
@@ -36,8 +30,6 @@ describe('real env: project discovery contract', () => {
         const proj = workspace.path('proj');
         writeProject(proj);
 
-        // cwd is the workspace root (no project.json there), the project
-        // lives one level down and is pointed at via the anchor.
         const short = await workspace.run(['-C', proj, 'list']);
         expect(short.exitCode).toBe(0);
         expect(short.stdout).toContain('Mods in project');
@@ -98,9 +90,6 @@ describe('real env: project discovery contract', () => {
 
         const version = await workspace.run(['--version']);
         expect(version.exitCode).toBe(0);
-        // The d17-U5 front-door contract (the d22-B6 fix): a pure invocation
-        // silently scaffolds ~/.pzstudio/config.json and bootstraps nothing
-        // else.
         expect(workspace.exists('.pzstudio/config.json', 'home')).toBe(true);
         expect(workspace.exists('.pzstudio/.template-legacy', 'home')).toBe(
             false,
@@ -122,7 +111,6 @@ describe('real env: project discovery contract', () => {
             expect(
                 fs.existsSync(path.join(dest, 'anchor_new', 'project.json')),
             ).toBe(true);
-            // Nothing leaked into the cwd of the invocation.
             expect(fs.existsSync(path.join(neutral, 'anchor_new'))).toBe(false);
         },
     );

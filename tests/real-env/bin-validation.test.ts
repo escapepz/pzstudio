@@ -7,12 +7,6 @@ import {
     type RealEnvResult,
 } from '../helpers/real-env';
 
-/**
- * Real-environment contract for project.json validation failures, exercised
- * through the spawned binary: a project that fails validation is refused
- * with exit 1, the message names the failing field, and stdout carries no
- * data — a `--json` command prints no envelope when no result exists.
- */
 describe('real env: validation contract', () => {
     let workspace: RealEnvWorkspace;
 
@@ -154,7 +148,6 @@ describe('real env: unsafe mod ids', () => {
     it.skipIf(!hasLegacyTemplates())(
         'pzstudio add Nul and pzstudio new Nul refuse with exit 2 and create nothing',
         async () => {
-            // new refuses to run inside a project, so it goes first.
             const created = await workspace.run(['new', '--offline', 'Nul']);
             expect(created.exitCode).toBe(2);
             expect(created.stdout.trim()).toBe('');

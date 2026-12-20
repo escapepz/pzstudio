@@ -9,13 +9,6 @@ import {
     spawnPz,
 } from '../helpers/real-env';
 
-/**
- * CLI-GATE — the MVP contract suite. Every case is a black-box pin of the
- * user- and machine-facing contract (exit matrix, streams, discovery,
- * safety) run against the real built binary. This file is verification
- * ONLY: a regression here belongs to the CLI-N commit that introduced it
- * (amend, or a separate fix(cli) commit) — never to this suite.
- */
 describe('CLI-GATE: real binary contract suite', () => {
     let workspace: RealEnvWorkspace;
 
@@ -113,7 +106,6 @@ describe('CLI-GATE: real binary contract suite', () => {
         });
 
         it('does not swallow a valued option as a positional', async () => {
-            // 'fetch' is the value of --transport, never a command candidate.
             const result = await workspace.run([
                 '--transport',
                 'fetch',
@@ -150,10 +142,8 @@ describe('CLI-GATE: real binary contract suite', () => {
             writeProjectFixture();
             const result = await workspace.run(['list']);
             expect(result.exitCode).toBe(0);
-            // Data on stdout, no ANSI styling on a non-TTY stream.
             expect(result.stdout).toContain(MOD_ID);
             expect(result.stdout).not.toContain('\x1b[');
-            // Progress on stderr.
             expect(result.stderr).toContain('Command [list] completed.');
             expect(result.stderr).not.toContain('\x1b[');
         });
@@ -278,7 +268,6 @@ describe('CLI-GATE: real binary contract suite', () => {
             expect(workspace.read(path.join(MOD_ID, 'occupied.txt'))).toBe(
                 'taken',
             );
-            // No staging directory may survive a failed transaction.
             const leftovers = fs
                 .readdirSync(workspace.dir)
                 .filter((name) => name.includes('.staging-'));
@@ -327,12 +316,10 @@ describe('CLI-GATE: embedded runCLI never exits the host process', () => {
             );
             setProjectDir(dir);
 
-            // Runtime error: rejected promise, host process still alive.
             await expect(
                 runCLI('delete', ['missing_mod'], { flags: [] }),
             ).rejects.toThrow('not found in project.json');
 
-            // The same process still completes a fresh invocation.
             await expect(
                 runCLI('list', [], { flags: [] }),
             ).resolves.toBeUndefined();

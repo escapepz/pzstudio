@@ -8,12 +8,6 @@ import {
     waitForCondition,
 } from '../helpers/real-env';
 
-/**
- * Real-environment smoke tests for `pzstudio watch`. Outside a project the
- * command must fail cleanly; inside a project the spawned binary must run
- * the Development Sync Engine's initial full build for real — including the
- * lazily-required native @parcel/watcher binding — before being killed.
- */
 describe('real env: watch command', () => {
     const PROJECT_TITLE = 'Real Env Watch';
     const MOD_ID = 'watch_mod';
@@ -61,9 +55,6 @@ describe('real env: watch command', () => {
             path.join('workshop', 'description.txt'),
             'Real env watch description',
         );
-        // Hermetic template cache: without it the workshop template
-        // resolution inside the watch session's initial build would
-        // attempt a real git clone in a fresh home.
         seedWorkshopTemplateCache(workspace.home);
 
         const spawned = spawnPz(['watch'], {
@@ -115,7 +106,6 @@ describe('real env: watch command', () => {
             );
         } finally {
             const exit = await spawned.stop();
-            // Killed on purpose; the point is that it was alive and working.
             expect(exit.code === null || exit.code === 130).toBe(true);
         }
     }, 90000);
@@ -217,7 +207,6 @@ describe('real env: watch command', () => {
             ).toContain('real env watch after the clean');
         } finally {
             const exit = await spawned.stop();
-            // Killed on purpose; the point is that it was alive and working.
             expect(exit.code === null || exit.code === 130).toBe(true);
         }
     }, 90000);

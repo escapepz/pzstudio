@@ -3,11 +3,6 @@ import path from 'path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { RealEnvWorkspace } from '../helpers/real-env';
 
-/**
- * Real-environment tests for the project-management commands (migrate,
- * modconfig, list, modinfo, rename, outdir): each run mutates the fixture
- * project or the fake home's global config through the spawned binary.
- */
 describe('real env: project lifecycle commands', () => {
     let workspace: RealEnvWorkspace;
 
@@ -375,9 +370,6 @@ describe('real env: project lifecycle commands', () => {
             ]);
             expect(result.exitCode).toBe(1);
             expect(result.stderr).toContain('already exists');
-            // The pre-existing directory was never touched — the ownership
-            // guard's rollback only ever removes what this invocation
-            // created (mechanics pinned in tests/unit/add-rollback.test.ts).
             expect(workspace.read(path.join('ghost_mod', 'owned.txt'))).toBe(
                 'mine',
             );
@@ -431,9 +423,6 @@ describe('real env: project lifecycle commands', () => {
         });
     });
 
-    // d11-F8: invalid enum values exit 2 wherever they are rejected — the
-    // handler path now carries the same usage-error semantics (and message
-    // style) as the parse-stage enum check.
     describe('invalid enum values exit 2 (d11-F8)', () => {
         it('build --materialize=bogus exits 2 with the parse-stage message style', async () => {
             writeProjectFixture(workspace);
@@ -449,9 +438,6 @@ describe('real env: project lifecycle commands', () => {
         });
 
         it('build --transport=bogus keeps the parse-stage enum rejection (exit 2, contrast pin)', async () => {
-            // Rejected before any lifecycle side effect (Commander choice
-            // check on the bin door; the embedded door words it through
-            // validateInvocation) — only the exit code is shared contract.
             const result = await workspace.run(['build', '--transport=bogus']);
             expect(result.exitCode).toBe(2);
             expect(result.stderr).toContain('--transport');
