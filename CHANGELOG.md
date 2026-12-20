@@ -17,6 +17,43 @@ tool-only releases. Game compatibility is declared separately in
 
 ### CLI (@pzstudio/cli 0.42220.1) — notes: [`docs/releases/0.42220.1.md`](docs/releases/0.42220.1.md)
 
+- **`pzstudio logs` analyzes the game's console log** — it reads the last
+  Project Zomboid `console.txt` session (`--log <path>` picks another file),
+  attributes the findings to the mods of the open project when one is
+  discoverable, and exits 1 when the log has error-severity findings or
+  could not be read; `--debug-logs` suits a log captured with `-debug`
+  (DEBUG lines never become findings) and `--json` prints the envelope.
+- **`pzstudio workshop-vdf` writes the SteamCMD upload file** — for the
+  built main item (`--item <dir>` picks another folder) it writes a
+  schema-validated `workshop.vdf` to `dist/<Item>.workshop.vdf` by default
+  (`--out <file>` overrides) and prints the exact `steamcmd` upload
+  command; pzstudio never runs steamcmd or any third-party tool.
+- **Copy-mode deployment** — `"materialize": "copy"`, set as
+  `build.materialize` in `project.json` or as the flat `materialize` key in
+  `~/.pzstudio/config.json`, deploys each built item to the deployment root
+  as a verified, reconciled real copy instead of the default junction;
+  `build --materialize=copy` forces it for one run, `--no-materialize` skips
+  deployment for one run, and `watch` refuses copy mode.
+- **`outdir` is the deployment root** — builds always write the project's
+  canonical `dist/` output, and each built item is exposed to the game at
+  the configured `outdir` (a junction by default, a copy in copy mode);
+  `pzstudio new` writes `"outdir": "~/Zomboid/Workshop"` into fresh
+  `project.json` files, and with no `outdir` on either tier the build
+  writes `dist/` only.
+- **`watch` defaults to the outputs `build.target` selects** — with no
+  target flag, Development Sync watches the `project.json` `build.target`
+  outputs (both by default) and its start line names `build.target` as the
+  variant source; `--production`, `--development` and `--both` still
+  override it.
+- **Per-item output marker** — every workshop item a build produces carries
+  a `.pzstudio-output.json` marker at its root; the deployment cascade
+  adopts a `dist/` item only when the marker is present and its `projectId`
+  (a hash of the resolved project root) matches, and refuses anything else
+  as `UNOWNED_TARGET`.
+- **`doctor` warns on `.backup-*` folders inside the deployment root** —
+  each one is reported as a `workshop-link.backup-debris` warning: the game
+  scans that folder, so a backup carrying a `mod.info` registers as a
+  duplicate mod; pzstudio never deletes backups.
 - **`--json` envelopes for `build`, `migrate` and `update`**, plus
   `usage export --json` — machine-readable output for the everyday
   commands.

@@ -39,6 +39,7 @@ Access these commands via the **Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P
 | `PZStudio: ModInfo Generate`  | Generate mod.info files in your source tree.                  |
 | `PZStudio: Update`            | Refresh the cached templates (libraries and documentation).   |
 | `PZStudio: Run Diagnostics`   | Check a project (project.json, mods, output folder, template cache, build target) and list every finding with a hint. The same report `pzstudio doctor` prints. |
+| `PZ Studio: Analyze Game Log` | Analyze the last Project Zomboid `console.txt` session — the `pzstudio logs` analysis, shown in the **PZ Studio Game Log** output channel with source-file findings published as diagnostics. |
 | `PZStudio: Toggle Development Sync` | Keep the workshop outputs synced while you edit: saved files apply incrementally, `mod.info`/`.pzstudioignore` edits re-sync their mod, `project.json` edits trigger a full rebuild. Run again to stop. |
 
 Commands that always act on one specific row — **Edit Mod Configuration**, the per-mod build-state toggles, explorer refresh and the All/Essential files toggle — are intentionally not in the Command Palette: they live in the **PZ Project Explorer**, where their target is unambiguous.
