@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -1188,7 +1189,15 @@ describe('defaultRunner', () => {
     });
 });
 
-describe('defaultGhRunner', () => {
+function hasGh(): boolean {
+    const res = spawnSync('gh', ['--version'], {
+        stdio: 'ignore',
+        timeout: 30_000,
+    });
+    return res.status === 0;
+}
+
+describe.skipIf(!hasGh())('defaultGhRunner', () => {
     it('runs gh and reports status/stdout', () => {
         const res = pin.defaultGhRunner(['--version']);
         expect(res.status).toBe(0);
