@@ -111,12 +111,22 @@ Behavior notes:
   on a mount where junctions cannot be created (WSL/SMB) sets `"copy"` here
   once, without dirtying tracked project files. `--no-materialize` skips
   deployment for one invocation.
-- Created with all defaults on the first *real* command (pure invocations like
-  `--help`/`--version` create nothing — CLI-1 contract).
+- Created with all defaults by every front-door invocation, `--help`/`--version`
+  included; the scaffold never touches an existing file.
 - Migrated automatically at startup when the legacy shape is detected (two reporting
   layers — see `01-root-flow.md`).
-- Validation failure on read → warning + in-memory defaults (the corrupt file is NOT
-  overwritten except by an explicit `outdir` / `migrate` write).
+- Unreadable on load (unparseable JSON, not an object, or failing validation) → one
+  warning per command + in-memory defaults; read-only commands keep running, and
+  `--version`/`--help` read nothing and print nothing.
+- **Such a file is never replaced.** `outdir`, `usage on|off` and `migrate` refuse with
+  exit 1 — `Cannot save ~/.pzstudio/config.json: the existing file is not valid.` — and
+  leave the bytes as they were: fix the file, or delete it to start from the defaults.
+  The automatic startup migration skips its write the same way and warns
+  `Failed to persist config migration`. An empty file counts as missing keys and is
+  still replaced.
+- Every write goes through `config.json.<pid>.tmp` and a rename (the CLI and the
+  extension host can write at the same time); a refused rename is retried briefly,
+  then the file is written directly.
 - Template URL accepts `user/repo`, `user/repo@tag`, `user/repo#branch` and full https URLs;
   only github.com repositories are allowed.
 - `experimental.integration` here is the global opt-in fallback for projects that do not
@@ -228,17 +238,17 @@ exact-file.txt        ← plain entry: matches only at this file's own level (fi
 
 ## What writes where (matrix)
 
-| File | new | add | delete | rename | modconfig | modinfo | migrate | outdir | build/watch | clean |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `<project>/project.json` | ✔ create (via staging) | ✔ | ✔ | ✔ | ✔ | — | ✔ | — | — | — |
-| `<project>/<modId>/**` | ✔ create (via staging) | ✔ create (+rollback) | ✔ delete | ✔ move+rewrite | — | mod.info only | — | — | — | — |
-| `<project>/package.json` scripts | ✔* | ✔* | ✔* | ✔* | — | — | — | — | — | — |
-| `.template-mod/` | ✔ create | ✔ seed (when cache absent) | — | — | — | — | — | — | — | — |
-| `~/.pzstudio/config.json` | — | — | — | — | — | — | ✔ | ✔ | — | — |
-| `~/.pzstudio/templates/**` | cache/clone | cache/clone | — | — | — | — | — | — | cache/clone (workshop) | — |
-| `~/.pzstudio/.template-legacy/**` | bootstrap (first legacy need) | same | — | — | — | — | — | — | same | — |
-| `<project>/dist/**` | — | — | — | — | — | — | — | — | ✔ full ownership | ✔ delete only |
-| `<outdir>/<Item>` (deployment) | — | — | — | — | — | — | — | — | ✔ junction or marker-gated copy only | — |
+| File | new | add | delete | rename | modconfig | modinfo | migrate | outdir | usage | build/watch | clean |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `<project>/project.json` | ✔ create (via staging) | ✔ | ✔ | ✔ | ✔ | — | ✔ | — | — | — | — |
+| `<project>/<modId>/**` | ✔ create (via staging) | ✔ create (+rollback) | ✔ delete | ✔ move+rewrite | — | mod.info only | — | — | — | — | — |
+| `<project>/package.json` scripts | ✔* | ✔* | ✔* | ✔* | — | — | — | — | — | — | — |
+| `.template-mod/` | ✔ create | ✔ seed (when cache absent) | — | — | — | — | — | — | — | — | — |
+| `~/.pzstudio/config.json` | — | — | — | — | — | — | ✔ | ✔ | ✔ | — | — |
+| `~/.pzstudio/templates/**` | cache/clone | cache/clone | — | — | — | — | — | — | — | cache/clone (workshop) | — |
+| `~/.pzstudio/.template-legacy/**` | bootstrap (first legacy need) | same | — | — | — | — | — | — | — | same | — |
+| `<project>/dist/**` | — | — | — | — | — | — | — | — | — | ✔ full ownership | ✔ delete only |
+| `<outdir>/<Item>` (deployment) | — | — | — | — | — | — | — | — | — | ✔ junction or marker-gated copy only | — |
 
 `*` = only when `experimental.integration` is opted in (default OFF — BREAKING, CLI-10).
 

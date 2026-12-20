@@ -58,6 +58,7 @@ import {
     GitTransport,
 } from '../../packages/cli/src/lib/transport';
 import { getConfigPath } from '../../packages/cli/src/lib/templateManager';
+import { resetUsageRecorder } from '../../packages/cli/src/lib/usage';
 import { getInteractionMode } from '../../packages/cli/src/lib/interaction';
 import { getCommand } from '../../packages/cli/src/lib/registry';
 import { getActiveInvocationContext } from '../../packages/cli/src/lib/invocation';
@@ -540,6 +541,67 @@ describe('front-door config scaffold (d22-B6)', () => {
         expect(JSON.parse(fs.readFileSync(configPath, 'utf-8')).outdir).toBe(
             'X:/keep-me',
         );
+    });
+});
+
+describe('a global config the CLI cannot use', () => {
+    const lines = (captured: Captured, text: string | RegExp): string[] =>
+        captured.stderr.filter((line) =>
+            typeof text === 'string' ? line.includes(text) : text.test(line),
+        );
+
+    function seedConfig(body: string): string {
+        fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
+        fs.writeFileSync(getConfigPath(), body, 'utf-8');
+        return body;
+    }
+
+    it('a corrupt config warns once per command and never on --version', async () => {
+        const body = seedConfig('{ bad');
+        const projA = makeProjectDir();
+        // A real CLI process starts without a usage recorder, so its span is
+        // the first read of the config; the in-process singleton caches it.
+        resetUsageRecorder();
+        const captured = captureIO();
+
+        await runCLI('list', [], { flags: ['--project', projA] });
+
+        expect(lines(captured, /config\.json/)).toHaveLength(1);
+        expect(fs.readFileSync(getConfigPath(), 'utf-8')).toBe(body);
+
+        const versionIo = captureIO();
+        const originalArgv = process.argv;
+        process.argv = ['node', 'pzstudio', '--version'];
+        try {
+            await runCLI();
+        } finally {
+            process.argv = originalArgv;
+        }
+
+        expect(versionIo.stderr.join('')).toBe('');
+        expect(fs.readFileSync(getConfigPath(), 'utf-8')).toBe(body);
+    });
+
+    it('warns again on the next command, whose config write is refused', async () => {
+        const body = seedConfig('{ bad');
+        const outDir = makeTempDir();
+        resetUsageRecorder();
+        const captured = captureIO();
+
+        await expect(
+            runCLI('outdir', [], { flags: [outDir] }),
+        ).rejects.toBeInstanceOf(CliError);
+        await expect(
+            runCLI('outdir', [], { flags: [outDir] }),
+        ).rejects.toBeInstanceOf(CliError);
+
+        expect(
+            lines(captured, 'Continuing with in-memory defaults'),
+        ).toHaveLength(2);
+        expect(lines(captured, 'the existing file is not valid')).toHaveLength(
+            2,
+        );
+        expect(fs.readFileSync(getConfigPath(), 'utf-8')).toBe(body);
     });
 });
 

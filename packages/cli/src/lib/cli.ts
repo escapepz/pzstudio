@@ -61,6 +61,7 @@ import {
 import {
     ensureGlobalConfigScaffold,
     migrateGlobalConfigIfNeeded,
+    resetGlobalConfigFallbackNotice,
     resetOfflineFallbackSummary,
 } from './templateManager';
 import { setInteractionMode } from './interaction';
@@ -156,6 +157,7 @@ export async function runInvocationLifecycle(
         // invocation, so a fresh `new` bootstrap reports a single honest
         // line instead of one duplicate warn per template category.
         resetOfflineFallbackSummary();
+        resetGlobalConfigFallbackNotice();
         facade.writeInteractionMode(ctx.interactionMode);
         let invocation;
         if (cmdName !== undefined || options?.flags !== undefined) {

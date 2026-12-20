@@ -45,6 +45,7 @@ import {
 } from './helper';
 import { getTemplateTransport } from './transport';
 import { parseIgnoreEntries } from './ignore-rules';
+import { CliError } from './errors';
 
 export type { TemplateCategory, GlobalConfig, ITemplateConfig };
 
@@ -377,6 +378,23 @@ function noteOfflineLegacyFallback(io?: IoScope | undefined): void {
     emitWarn(io, OFFLINE_FALLBACK_SUMMARY);
 }
 
+// One invocation reads the global config several times; each read of a file
+// it cannot use falls back to the defaults, and only the first says so.
+let globalConfigFallbackNoted = false;
+
+export function resetGlobalConfigFallbackNotice(): void {
+    globalConfigFallbackNoted = false;
+}
+
+function noteGlobalConfigFallback(
+    io: IoScope | undefined,
+    message: string,
+): void {
+    if (globalConfigFallbackNoted) return;
+    globalConfigFallbackNoted = true;
+    emitWarn(io, message);
+}
+
 function isCacheValid(dir: string, transport?: TemplateTransport): boolean {
     return (transport ?? getTemplateTransport()).isCacheValid(dir);
 }
@@ -471,11 +489,10 @@ export function readGlobalConfig(
             const context = new ValidationContext(basename(configPath));
             validateConfig(config, context);
             if (context.hasErrors()) {
-                emitWarn(
+                noteGlobalConfigFallback(
                     io,
-                    `Validation failed for global config ${basename(configPath)}:\n${context.formatErrors()}`,
+                    `Validation failed for global config ${basename(configPath)}:\n${context.formatErrors()}\nContinuing with in-memory defaults.`,
                 );
-                emitWarn(io, 'Continuing with in-memory defaults.');
                 return defaultConfig;
             }
         }
@@ -493,7 +510,11 @@ export function readGlobalConfig(
         };
 
         return mergedConfig;
-    } catch {
+    } catch (err) {
+        noteGlobalConfigFallback(
+            io,
+            `Could not read global config ${basename(configPath)}: ${err instanceof Error ? err.message : String(err)}\nContinuing with in-memory defaults.`,
+        );
         return defaultConfig;
     }
 }
@@ -539,12 +560,76 @@ export function migrateGlobalConfigIfNeeded(): void {
     } catch (_e) {}
 }
 
+const CONFIG_RENAME_RETRIES = 3;
+const CONFIG_RENAME_DELAY_MS = 25;
+
+function pause(ms: number): void {
+    const resumeAt = Date.now() + ms;
+    while (Date.now() < resumeAt) {
+        // busy-wait: writeGlobalConfig is synchronous, and no blocking
+        // sleep is allowed in every host the CLI is embedded into
+    }
+}
+
+// Windows refuses the rename while another program holds the target open,
+// usually only for a moment.
+function renameReplacing(tempPath: string, target: string): boolean {
+    for (let attempt = 0; attempt <= CONFIG_RENAME_RETRIES; attempt += 1) {
+        if (attempt > 0) pause(CONFIG_RENAME_DELAY_MS);
+        try {
+            renameSync(tempPath, target);
+            return true;
+        } catch {}
+    }
+    return false;
+}
+
+function existingConfigProblem(configPath: string): string | undefined {
+    try {
+        const existing = readFileSync(configPath, 'utf-8');
+        if (!existing.trim()) return undefined;
+        const context = new ValidationContext(basename(configPath));
+        validateConfig(JSON.parse(existing), context);
+        return context.hasErrors() ? context.formatErrors() : undefined;
+    } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+    }
+}
+
 export function writeGlobalConfig(config: GlobalConfig): void {
+    const configPath = getConfigPath();
     const configDir = getConfigDir();
     if (!existsSync(configDir)) {
         mkdirSync(configDir, { recursive: true });
     }
-    writeFileSync(getConfigPath(), JSON.stringify(config, null, 4), 'utf-8');
+    if (existsSync(configPath)) {
+        const problem = existingConfigProblem(configPath);
+        if (problem !== undefined) {
+            throw new CliError(
+                'Cannot save ~/.pzstudio/config.json: the existing file is not valid.',
+                {
+                    cause: problem,
+                    tryHint:
+                        'Fix the file, or delete it to start from the defaults.',
+                },
+            );
+        }
+    }
+
+    // The pid keeps two writers apart: the CLI and the extension host can
+    // save the config at the same time.
+    const content = JSON.stringify(config, null, 4);
+    const tempPath = `${configPath}.${process.pid}.tmp`;
+    try {
+        writeFileSync(tempPath, content, 'utf-8');
+        if (!renameReplacing(tempPath, configPath)) {
+            writeFileSync(configPath, content, 'utf-8');
+        }
+    } finally {
+        try {
+            rmSync(tempPath, { force: true });
+        } catch {}
+    }
 }
 
 export function validateTemplateManifest(

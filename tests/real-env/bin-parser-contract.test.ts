@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import path from 'path';
 import { version } from '../../packages/cli/package.json';
 import { RealEnvWorkspace } from '../helpers/real-env';
 
@@ -106,5 +107,19 @@ describe('real env: parser pure-invocation contract', () => {
         const result = await workspace.run(['migrate']);
         expect(result.exitCode).toBe(0);
         expect(workspace.exists('.pzstudio', 'home')).toBe(true);
+    });
+
+    it('a malformed config stays silent on pure invocations', async () => {
+        const config = path.join('.pzstudio', 'config.json');
+        workspace.writeHome(config, '{ torn');
+
+        const versionResult = await workspace.run(['--version']);
+        const helpResult = await workspace.run(['--help']);
+
+        expect(versionResult.exitCode).toBe(0);
+        expect(versionResult.stderr).toBe('');
+        expect(helpResult.exitCode).toBe(0);
+        expect(helpResult.stderr).toBe('');
+        expect(workspace.read(config, 'home')).toBe('{ torn');
     });
 });

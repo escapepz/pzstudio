@@ -410,6 +410,25 @@ describe('real env: project lifecycle commands', () => {
             expect(result.exitCode).toBe(1);
             expect(result.stderr).toContain('does not exist');
         });
+
+        it('outdir refuses to overwrite a malformed global config and leaves it byte-identical', async () => {
+            fs.mkdirSync(workspace.path('custom_out'), { recursive: true });
+            const config = path.join('.pzstudio', 'config.json');
+            workspace.writeHome(config, '{ torn');
+
+            const result = await workspace.run(['outdir', 'custom_out']);
+
+            expect(result.exitCode).toBe(1);
+            expect(result.stderr).toContain('Problem:');
+            expect(result.stderr).toContain('config.json');
+            expect(workspace.read(config, 'home')).toBe('{ torn');
+            expect(workspace.exists(`${config}.tmp`, 'home')).toBe(false);
+            expect(
+                fs
+                    .readdirSync(workspace.homePath('.pzstudio'))
+                    .filter((name) => name.endsWith('.tmp')),
+            ).toEqual([]);
+        });
     });
 
     // d11-F8: invalid enum values exit 2 wherever they are rejected — the
