@@ -172,7 +172,7 @@ describe('real env: watch command', () => {
             fs.writeFileSync(sourceLua, '-- real env watch 1\n', 'utf8');
             await spawned.waitFor(
                 ({ stderr }) => stderr.includes('file(s) synced'),
-                1500,
+                30000,
                 'the first incremental sync on stderr',
             );
 

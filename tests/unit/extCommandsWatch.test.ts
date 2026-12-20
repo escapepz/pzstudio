@@ -42,6 +42,7 @@ import {
     DevSyncStateService,
 } from '../../packages/vscode-extension/src/util/devSyncState';
 import { createPZLogger } from '../../packages/vscode-extension/src/util/logger';
+import { WATCH_DEBOUNCE_MS } from '@pzstudio/cli/api';
 import type { BuildSession, PzStudio } from '@pzstudio/cli/api';
 
 const asMock = <T>(fn: unknown) => fn as unknown as import('vitest').Mock<T>;
@@ -258,8 +259,19 @@ describe('pzstudio.watch — gated manager toggle: startup progress and failure 
 
     it('startup failure is handled at the command boundary: one notification, no success, manager idle, status bar back to off', async () => {
         withProjects('proj');
+        let change: ((uri: { fsPath: string }) => void) | undefined;
         const { handler, session, controller, manager, channel, item } = setup(
-            () => Promise.reject(new Error('boom')),
+            () => {
+                // Captured while the watcher is live, before the build fails.
+                // Absent on a controller that creates no watcher: the count
+                // below reports that, not a failed capture.
+                const live = asMock(vscode.workspace.createFileSystemWatcher)
+                    .mock.results[0]?.value as
+                    | { onDidChange: import('vitest').Mock }
+                    | undefined;
+                change = live && asMock(live.onDidChange).mock.calls[0]?.[0];
+                return Promise.reject(new Error('boom'));
+            },
         );
 
         await expect(handler()).resolves.toBeUndefined();
@@ -287,14 +299,28 @@ describe('pzstudio.watch — gated manager toggle: startup progress and failure 
         );
 
         // The watcher goes live before the build; a failed start disposes it.
-        const watcher = asMock(vscode.workspace.createFileSystemWatcher).mock
-            .results[0]?.value as { dispose: import('vitest').Mock };
+        const createWatcher = asMock(vscode.workspace.createFileSystemWatcher);
+        expect(createWatcher).toHaveBeenCalledTimes(1);
+        const watcher = createWatcher.mock.results[0]!.value as {
+            dispose: import('vitest').Mock;
+        };
         expect(watcher.dispose).toHaveBeenCalledTimes(1);
         expect(controller.active).toBe(false);
         expect(manager.state.phase).toBe('idle');
         expect(manager.state.lastError).toBe('boom');
         expect(item.text).toBe('$(circle-slash) DevSync off');
         expect(item.color).toBeDefined();
+
+        // An event the host still delivers from the captured handler reaches
+        // nothing: the failed start left the controller stopped, so no
+        // apply follows the failure.
+        expect(change).toBeDefined();
+        change!({ fsPath: fsPath(['proj', 'my_mod', 'a.lua']) });
+        await new Promise((resolve) =>
+            setTimeout(resolve, WATCH_DEBOUNCE_MS * 2),
+        );
+        expect(asMock(session.apply)).not.toHaveBeenCalled();
+
         await expect(manager.dispose()).resolves.toBeUndefined();
         expect(asMock(session.stop)).not.toHaveBeenCalled();
     });
