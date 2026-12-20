@@ -10,6 +10,7 @@ import {
 import { createIgnoreMatcher } from '../../packages/core/src/execute';
 import {
     createDevSync,
+    createDevSyncCore,
     createDevSyncForEngine,
 } from '../../packages/cli/src/lib/devsync';
 import { watchCmd } from '../../packages/cli/src/lib/commands/watch';
@@ -637,5 +638,240 @@ describe('watchCmd — the stop line names the exit convention (d12-U4)', () => 
         } finally {
             process.exitCode = previousExitCode;
         }
+    });
+});
+
+describe('watchCmd — the ready line follows the watcher attach', () => {
+    const READY = 'Watching for changes... (main, development)';
+    const BANNER =
+        "Syncing 'Watch Project' (main + development) — press Ctrl+C to stop.";
+    const SAVED_AT_READY = 'print("saved as the ready line printed")';
+
+    interface ParcelEvent {
+        type: 'create' | 'update' | 'delete';
+        path: string;
+    }
+    type ParcelCallback = (err: Error | null, events: ParcelEvent[]) => void;
+
+    let root: string;
+    let syncedLua: string;
+    /** Every printed line in order, with the watcher attach marked between them. */
+    let timeline: string[];
+    let saveAtReady: boolean;
+    let run: Promise<void>;
+    let failure: unknown;
+    let sigintBaseline: number;
+    let previousExitCode: typeof process.exitCode;
+    let subscribeSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        previousExitCode = process.exitCode;
+        sigintBaseline = process.listenerCount('SIGINT');
+        root = createTempDir();
+        timeline = [];
+        saveAtReady = false;
+        failure = undefined;
+    });
+
+    afterEach(() => {
+        subscribeSpy.mockRestore();
+        vi.mocked(logger.info).mockReset();
+        process.exitCode = previousExitCode;
+        deleteDir(root);
+    });
+
+    /**
+     * Runs the real command over a real session on disk. @parcel/watcher is
+     * the only stand-in: like a real watcher, it reports a change only when
+     * it was attached when the change happened.
+     */
+    function startWatch(outdir?: string): void {
+        const projectPath = path.join(root, 'proj');
+        const templateDir = path.join(root, 'templates', 'workshop');
+        const sourceLua = path.join(
+            projectPath,
+            'my_mod',
+            'media',
+            'lua',
+            'hello.lua',
+        );
+        syncedLua = path.join(
+            projectPath,
+            'dist',
+            'Watch Project',
+            'Contents',
+            'mods',
+            'my_mod',
+            'media',
+            'lua',
+            'hello.lua',
+        );
+        fs.mkdirSync(path.dirname(sourceLua), { recursive: true });
+        fs.mkdirSync(templateDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(projectPath, 'project.json'),
+            JSON.stringify({
+                workshop: {
+                    title: 'Watch Project',
+                    visibility: 'public',
+                    tags: [],
+                },
+                mods: { my_mod: { name: 'My Mod', description: 'A mod.' } },
+                excludes: [],
+                ...(outdir ? { outdir } : {}),
+            }),
+        );
+        fs.writeFileSync(sourceLua, 'print("v1")');
+        fs.writeFileSync(
+            path.join(templateDir, 'template-file.txt'),
+            'template',
+        );
+
+        vi.mocked(projectDir).mockReturnValue(projectPath as any);
+        vi.mocked(resolveProjectConfig).mockReturnValue(
+            JSON.parse(
+                fs.readFileSync(path.join(projectPath, 'project.json'), 'utf8'),
+            ) as any,
+        );
+        vi.mocked(readGlobalConfig).mockReturnValue({
+            templates: {},
+            useSymlinks: true,
+            outdir: undefined,
+            usageLog: { enabled: false },
+        } as any);
+        vi.mocked(hasFlag).mockReturnValue(false);
+
+        let attached = false;
+        let deliver: ParcelCallback | undefined;
+        const save = (content: string): void => {
+            fs.writeFileSync(sourceLua, content);
+            if (attached) {
+                deliver?.(null, [{ type: 'update', path: sourceLua }]);
+            }
+        };
+        const note = (message: string): void => {
+            timeline.push(message);
+            if (message === READY && saveAtReady) {
+                save(SAVED_AT_READY);
+            }
+        };
+
+        subscribeSpy = vi
+            .spyOn(
+                nodeRequire('@parcel/watcher') as {
+                    subscribe: (...args: any[]) => any;
+                },
+                'subscribe',
+            )
+            .mockImplementation(
+                async (_dir: string, callback: ParcelCallback) => {
+                    timeline.push('watcher attached');
+                    deliver = callback;
+                    attached = true;
+                    return {
+                        unsubscribe: async () => {
+                            attached = false;
+                        },
+                    };
+                },
+            );
+        vi.mocked(logger.info).mockImplementation((message) =>
+            note(String(message)),
+        );
+        vi.mocked(createDevSyncForEngine).mockReturnValue(
+            createDevSyncCore(
+                projectPath,
+                {
+                    logger: {
+                        log: note,
+                        info: note,
+                        warn: note,
+                        error: (err) => note(String(err)),
+                        verbose: note,
+                    },
+                    templateTransport: () => {
+                        throw new Error(
+                            'the workshop template dir is injected',
+                        );
+                    },
+                },
+                { workshopTemplateDir: templateDir },
+            ),
+        );
+        run = watchCmd();
+        run.catch((e) => {
+            failure = e;
+        });
+    }
+
+    async function waitFor(
+        condition: () => boolean,
+        timeoutMs: number,
+    ): Promise<boolean> {
+        const deadline = Date.now() + timeoutMs;
+        while (!condition()) {
+            if (failure !== undefined || Date.now() > deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return true;
+    }
+
+    /** Interrupts the command the way Ctrl+C does and waits for its stop line. */
+    async function stopWatch(): Promise<void> {
+        const installed = await waitFor(
+            () => process.listenerCount('SIGINT') > sigintBaseline,
+            5000,
+        );
+        if (failure !== undefined) throw failure;
+        if (!installed) {
+            throw new Error('watchCmd never installed its SIGINT handler');
+        }
+        process.emit('SIGINT');
+        await run;
+    }
+
+    it('attaches the watcher before it prints the ready line', async () => {
+        startWatch();
+        await stopWatch();
+
+        expect(
+            timeline.indexOf('watcher attached'),
+            'the watcher must be attached before the ready line is printed',
+        ).toBeLessThan(timeline.indexOf(READY));
+        expect(timeline.filter((line) => line === READY)).toHaveLength(1);
+    });
+
+    it('syncs a save made the moment the ready line prints', async () => {
+        saveAtReady = true;
+        startWatch();
+
+        const synced = await waitFor(
+            () =>
+                fs.existsSync(syncedLua) &&
+                fs.readFileSync(syncedLua, 'utf8') === SAVED_AT_READY,
+            2000,
+        );
+        await stopWatch();
+
+        expect(
+            synced,
+            'the save made as the ready line printed must reach the output',
+        ).toBe(true);
+    });
+
+    it('keeps the ready line after the build and before the deployment lines', async () => {
+        startWatch(path.join(root, 'out'));
+        await stopWatch();
+
+        const ready = timeline.indexOf(READY);
+        const deployed = timeline.findIndex((line) =>
+            line.startsWith('Workshop link attached'),
+        );
+        expect(timeline.indexOf(BANNER)).toBeLessThan(ready);
+        expect(deployed, 'the deployment step must have run').toBeGreaterThan(
+            -1,
+        );
+        expect(ready, 'the ready line keeps its place').toBeLessThan(deployed);
     });
 });

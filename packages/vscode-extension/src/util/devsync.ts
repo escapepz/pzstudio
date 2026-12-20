@@ -71,6 +71,7 @@ export class DevSyncController implements vscode.Disposable {
             const session = this.studio.createDevSync(projectDir);
             let filterRoot = this.studio.resolveOutDir(projectDir);
             await session.start(['main', 'development']);
+            this.logger.info('Watching for changes... (main, development)');
             try {
                 filterRoot = this.studio.resolveOutDir(projectDir);
             } catch {}

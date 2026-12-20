@@ -13,6 +13,13 @@ tool-only releases. Game compatibility is declared separately in
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pzstudio watch` keeps the first save after its ready line** —
+  `Watching for changes...` now prints once the file watcher is attached. It
+  printed at the end of the first build, before the attach, so a save made in
+  between was synced only by the next one.
+
 ## [CLI 0.42220.1 / Extension 0.42220.1] - 2026-11-21
 
 ### CLI (@pzstudio/cli 0.42220.1) — notes: [`docs/releases/0.42220.1.md`](docs/releases/0.42220.1.md)

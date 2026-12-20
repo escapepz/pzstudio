@@ -1643,6 +1643,33 @@ describe('DevSyncController pre-filtering over the real engine (UX-09)', () => {
         };
     }
 
+    it('announces watching exactly once, before its own watcher line', async () => {
+        seedWorkshopTemplateCache();
+        const projectDir = makeProject('Ready Line Sync');
+        const V2 = recordingLogger();
+        const studio = createPzStudio({
+            logger: V2.logger,
+            settings: () => makeLayers(path.join(makeTemp(), 'out')),
+        });
+        const controller = new DevSyncController(studio, V2.logger);
+        await controller.start(projectDir);
+
+        const messages = V2.calls.map((c) => `${c.method}:${c.message}`);
+        const READY = 'info:Watching for changes... (main, development)';
+        expect(
+            messages.filter((message) =>
+                message.includes('Watching for changes'),
+            ),
+        ).toEqual([READY]);
+        expect(messages.indexOf(READY)).toBeLessThan(
+            messages.findIndex((message) =>
+                message.includes('Development sync: watching '),
+            ),
+        );
+
+        await controller.dispose();
+    });
+
     it('stable inside-mod outdir: the initial build lands there, output events never reach apply, and conflicting legacy slots stay cold', async () => {
         seedWorkshopTemplateCache();
         const projectDir = makeProject('Filtered Sync');

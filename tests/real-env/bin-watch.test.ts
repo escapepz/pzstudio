@@ -168,27 +168,13 @@ describe('real env: watch command', () => {
                 true,
             );
 
-            // The watcher subscribes AFTER the ready line, so the first edit
-            // can be lost on a fast runner. Touch until one batch syncs.
-            let synced = false;
-            for (let touch = 0; touch < 30 && !synced; touch++) {
-                fs.writeFileSync(
-                    sourceLua,
-                    `-- real env watch ${touch}\n`,
-                    'utf8',
-                );
-                try {
-                    await spawned.waitFor(
-                        ({ stderr }) => stderr.includes('file(s) synced'),
-                        1500,
-                        'the first incremental sync on stderr',
-                    );
-                    synced = true;
-                } catch {
-                    // Subscription not attached yet — touch again.
-                }
-            }
-            expect(synced).toBe(true);
+            // The ready line follows the watcher attach: one save is enough.
+            fs.writeFileSync(sourceLua, '-- real env watch 1\n', 'utf8');
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('file(s) synced'),
+                1500,
+                'the first incremental sync on stderr',
+            );
 
             fs.rmSync(itemDir, { recursive: true, force: true });
             expect(fs.existsSync(itemDir)).toBe(false);
@@ -298,7 +284,8 @@ describe.skipIf(process.platform === 'win32')(
             // artifacts still appear would kill the child with Node's
             // default SIGINT death (exit code null) instead of the
             // graceful 130 path. The ready line prints after the full
-            // build; a short beat covers the subscribe() hop.
+            // build and the watcher attach; a short beat covers the
+            // remaining start-up steps before the handler is in place.
             await spawned.waitFor(
                 ({ stderr }) => stderr.includes('Watching for changes'),
                 30000,

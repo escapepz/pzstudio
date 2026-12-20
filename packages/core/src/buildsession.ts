@@ -439,10 +439,6 @@ export class BuildSession {
         this.variants = [...variants];
         this.planInput = await this.host.getPlanInput();
         await this.buildVariants(this.variants);
-        this.log(
-            'info',
-            `Watching for changes... (${this.variants.join(', ')})`,
-        );
     }
 
     /**
