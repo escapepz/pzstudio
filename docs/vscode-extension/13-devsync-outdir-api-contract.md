@@ -13,7 +13,7 @@
 >   the initial build, so F6's invariant (§14.1) holds; its host
 >   convention — the extension subscribing after `await session.start()` —
 >   does not.
-> - A start failure after plan resolution (template resolution, source
+> - A start failure after config resolution (template resolution, source
 >   snapshots, the build itself) now occurs with the watcher live and the
 >   filter state published; the controller's catch stops the half-start
 >   (`:171`), so the end state is the one §7 describes: no watcher, no
@@ -274,13 +274,15 @@ schedule(): pending.push; debounce flush               devsync.ts:236-281
 flush(): session.apply(batch)                          devsync.ts:283-323
 ```
 
-**No filtering of any kind** — every event under the project (including
-`Output/...`, `.git/...` writes) becomes a `FileDelta` fed to
-`session.apply`. Core classification absorbs most of it
+**No filtering of any kind** — that was the feed when this contract was
+written: every event under the project (including `Output/...`, `.git/...`
+writes) became a `FileDelta` fed to `session.apply`. The controller now
+filters by the pre-start root (§6.3). Core classification absorbs most of it
 (`classifyDelta`, `buildsession.ts:129-223`: dot entries, non-mod folders,
-excluded mods) — but it has **no outdir rule**, so output written *inside a
-mod folder* feeds the engine its own writes (UX-09's loop case), and
-otherwise every output event costs a full apply pass.
+excluded mods) — but it has **no outdir rule**, so without that filter
+output written *inside a mod folder* feeds the engine its own writes
+(UX-09's loop case), and otherwise every output event costs a full apply
+pass.
 
 ---
 
