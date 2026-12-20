@@ -181,12 +181,10 @@ describe('CLI-GATE: real binary contract suite', () => {
                     cwd: workspace.dir,
                     home: workspace.home,
                 });
-                // The SIGINT handler is installed only after the initial
-                // build finishes AND the watcher subscription attaches — a
-                // signal sent earlier kills the child with Node's default
-                // SIGINT death (exit code null). Wait for the session's
-                // ready line, then give the subscribe() hop a beat to
-                // settle before interrupting.
+                // The ready line now prints after the watcher attach, so the
+                // race this beat worked around is fixed; the beat stays for
+                // the POSIX-only path and covers the remaining start-up
+                // steps before the handler is in place.
                 await spawned.waitFor(
                     ({ stderr }) => stderr.includes('Watching for changes'),
                     30000,
