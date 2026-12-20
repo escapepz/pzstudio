@@ -58,9 +58,11 @@ stateDiagram-v2
    (re-entrant starts are silently ignored — the controller's own guard,
    kept in place as the second line of defense behind the command's
    phase gate). `session.start(['main', 'development'])` runs the **initial
-   full build of both outputs** inside the command's progress window. Then
-   a `FileSystemWatcher` with `RelativePattern(projectDir, '**/*')`
-   observes create/change/delete.
+   full build of both outputs** inside the command's progress window. A
+   `FileSystemWatcher` with `RelativePattern(projectDir, '**/*')` is created
+   before that build and observes create/change/delete from then on: a change
+   seen while the build runs is applied right after it, and the two ready
+   lines print only once the session is wired.
 3. **Event feed** (`devsync.ts:167-215`): every event is appended to
    `pending` as a `FileDelta`; a single timer flushes after
    **`WATCH_DEBOUNCE_MS` = 300 ms** (value re-exported from

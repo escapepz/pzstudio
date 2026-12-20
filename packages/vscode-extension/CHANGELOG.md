@@ -9,6 +9,12 @@ All notable changes to the **PZ Studio** VSCode extension will be documented in 
 > nightly entries are archived — not carried in this codebase — at
 > [`project-zomboid-studio@42.17.0` · CHANGELOG.md](https://github.com/escapepz/project-zomboid-studio/blob/42.17.0/packages/vscode-extension/CHANGELOG.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **Development Sync keeps a save made as the initial build returns**: the file watcher now goes live before the first build and a change that lands while it runs is applied right after it, so `Watching for changes...` and `Development sync: watching ...` print only once the session is fully wired — both printed before the watcher existed, and a save made in between was lost until the next one.
+
 ## [0.42220.1] - 2026-11-21
 
 ### Added

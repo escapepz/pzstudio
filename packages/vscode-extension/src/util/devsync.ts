@@ -70,13 +70,6 @@ export class DevSyncController implements vscode.Disposable {
         try {
             const session = this.studio.createDevSync(projectDir);
             let filterRoot = this.studio.resolveOutDir(projectDir);
-            await session.start(['main', 'development']);
-            this.logger.info('Watching for changes... (main, development)');
-            try {
-                filterRoot = this.studio.resolveOutDir(projectDir);
-            } catch {}
-
-            await this.refreshIgnoreRules(projectDir);
 
             // The watcher base is the WORKSPACE FOLDER containing the
             // project — never the project folder itself (sweep d09-B2). A
@@ -123,6 +116,33 @@ export class DevSyncController implements vscode.Disposable {
                 await this.stop();
                 throw e;
             }
+            // The watcher goes live before the first build and the project
+            // context is published to it at once: a change that lands while
+            // the build runs, or as it returns, waits in `pending` until the
+            // session can apply it instead of reaching no watcher at all.
+            this.projectDir = projectDir;
+            this.filterRoot = filterRoot;
+            this.watcher = watcher;
+
+            await this.refreshIgnoreRules(projectDir);
+            await session.start(['main', 'development']);
+            if (!this.watcher) {
+                // stop() ran while the build ran: this start is not revived.
+                await session.stop();
+                return;
+            }
+            try {
+                filterRoot = this.studio.resolveOutDir(projectDir);
+            } catch {}
+            this.filterRoot = filterRoot;
+
+            // The session is published last and both ready lines follow it:
+            // an event is no longer dropped for want of a published session.
+            // Events the first build's own writes raised are not the DEC-9
+            // line's to report.
+            this.filteredEvents = 0;
+            this.session = session;
+            this.logger.info('Watching for changes... (main, development)');
             this.logger.info(
                 `Development sync: watching '${watcherBase.base.toString()}' for changes (**/*).`,
             );
@@ -138,10 +158,9 @@ export class DevSyncController implements vscode.Disposable {
                 );
             }
 
-            this.projectDir = projectDir;
-            this.filterRoot = filterRoot;
-            this.watcher = watcher;
-            this.session = session;
+            if (this.pending.length > 0) {
+                this.armFlush();
+            }
         } catch (e) {
             this.logger.warn(e instanceof Error ? e.message : String(e));
             await this.stop();
@@ -210,7 +229,7 @@ export class DevSyncController implements vscode.Disposable {
     }
 
     private scheduleEvent(type: FileDelta['type'], path: string): void {
-        if (!this.session) {
+        if (!this.projectDir) {
             return;
         }
         if (this.projectDir && isRootProjectJson(this.projectDir, path)) {
@@ -236,6 +255,15 @@ export class DevSyncController implements vscode.Disposable {
             return;
         }
         this.pending.push({ type, path });
+        if (!this.session) {
+            // Seen before the session is published; start() releases the
+            // batch once the session can apply it.
+            return;
+        }
+        this.armFlush();
+    }
+
+    private armFlush(): void {
         if (this.timer) {
             clearTimeout(this.timer);
         }

@@ -301,6 +301,113 @@ describe('DevSyncController (unit, stubbed studio)', () => {
         await controller.dispose();
     });
 
+    it('syncs a change made as the initial build returns, before the session is wired', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        let buildReturned!: () => void;
+        const build = new Promise<void>((resolve) => {
+            buildReturned = resolve;
+        });
+        asMock(session.start).mockImplementation(() => build);
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() => expect(session.start).toHaveBeenCalledTimes(1));
+
+        // The build returns and the save lands in that instant, delivered by
+        // whatever watcher exists right then: a real one reports nothing else.
+        buildReturned();
+        handlers.change.forEach((fn) =>
+            fn({ fsPath: '/proj/my_mod/media/lua/a.lua' }),
+        );
+        await starting;
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+
+        expect(asMock(session.apply).mock.calls.map((call) => call[0])).toEqual(
+            [[{ type: 'change', path: '/proj/my_mod/media/lua/a.lua' }]],
+        );
+        await controller.dispose();
+    });
+
+    it('prints both ready lines only once the watcher is attached and the session published', async () => {
+        const timeline: string[] = [];
+        const attach = asMock(
+            vscode.workspace.createFileSystemWatcher,
+        ).getMockImplementation()!;
+        asMock(vscode.workspace.createFileSystemWatcher).mockImplementation(
+            (...args: unknown[]) => {
+                timeline.push('watcher attached');
+                return attach(...args);
+            },
+        );
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const recorded = recordingLogger();
+        const logger = {
+            ...recorded.logger,
+            info: (message: any) => {
+                recorded.logger.info(message);
+                timeline.push(
+                    `${controller.active ? 'published' : 'unpublished'}: ${message}`,
+                );
+            },
+        };
+
+        const controller = new DevSyncController(studio, logger);
+        await controller.start('/proj');
+
+        const ready = timeline.filter((entry) =>
+            entry.includes('Watching for changes'),
+        );
+        const watching = timeline.filter((entry) =>
+            entry.includes('Development sync: watching '),
+        );
+        expect(ready).toEqual([
+            'published: Watching for changes... (main, development)',
+        ]);
+        expect(watching).toHaveLength(1);
+        expect(
+            watching[0].startsWith('published: Development sync: watching '),
+        ).toBe(true);
+        expect(timeline.indexOf('watcher attached')).toBeLessThan(
+            timeline.indexOf(ready[0]),
+        );
+        expect(timeline.indexOf(ready[0])).toBeLessThan(
+            timeline.indexOf(watching[0]),
+        );
+        await controller.dispose();
+    });
+
+    it('a stop() that lands while the initial build runs is honored: nothing is published and the session is stopped', async () => {
+        const session = fakeSession();
+        let buildReturned!: () => void;
+        const build = new Promise<void>((resolve) => {
+            buildReturned = resolve;
+        });
+        asMock(session.start).mockImplementation(() => build);
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() => expect(session.start).toHaveBeenCalledTimes(1));
+        await controller.stop();
+
+        buildReturned();
+        await starting;
+
+        expect(controller.active).toBe(false);
+        expect(session.stop).toHaveBeenCalledTimes(1);
+        expect(
+            logger.calls.filter((c) =>
+                String(c.message).includes('Watching for changes'),
+            ),
+        ).toEqual([]);
+        await controller.dispose();
+    });
+
     it('start failure warns through the instance logger, stops the half-start and rethrows', async () => {
         const session = fakeSession();
         asMock(session.start).mockRejectedValue(new Error('boom'));
@@ -313,9 +420,8 @@ describe('DevSyncController (unit, stubbed studio)', () => {
         expect(logger.calls.filter((c) => c.method === 'warn')).toEqual([
             { method: 'warn', message: 'boom' },
         ]);
-        expect(
-            asMock(vscode.workspace.createFileSystemWatcher),
-        ).not.toHaveBeenCalled();
+        // The watcher goes live before the build; a failed start disposes it.
+        expect(disposers).toHaveBeenCalledTimes(1);
         expect(session.stop).not.toHaveBeenCalled();
         expect(controller.active).toBe(false);
     });
