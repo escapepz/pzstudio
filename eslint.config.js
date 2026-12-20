@@ -134,16 +134,12 @@ module.exports = tseslint.config(
         },
     },
     {
-        // Standalone Node scripts (CommonJS by design), e.g. the brand asset
-        // generator under docs/brand/tools/.
         files: ['docs/**/*.cjs'],
         rules: {
             '@typescript-eslint/no-require-imports': 'off',
         },
     },
     {
-        // Deliberately empty catch blocks are a house pattern (fail-open
-        // probes and best-effort cleanup); the swallow itself is the code.
         rules: {
             'no-empty': ['error', { allowEmptyCatch: true }],
         },

@@ -1,25 +1,5 @@
 'use strict';
 
-/**
- * Template pinning script for .template-legacy: config + git ref resolution
- * (config: scripts/template-pin.json), pin diff vs HEAD, gitlink staging
- * and the CLI entry (--check / apply).
- *
- * Tag-mode entries pin the repo's latest published release (non-draft,
- * non-prerelease, highest release id): the winning tag comes from
- * `gh api repos/<owner>/<repo>/releases?per_page=30`, then the existing
- * ls-remote machinery maps that exact tag to its sha. A repo whose list
- * holds no selectable release keeps its current pin; any other gh failure
- * (HTTP errors included) exits 2 — there is no highest-numeric-tag fallback.
- *
- * Every entry must be in tag mode, because the resolved tags are also
- * rendered into packages/core/src/template-releases.ts (TEMPLATE_RELEASES,
- * where DEFAULT_TEMPLATES takes its refs): the online template defaults
- * follow the same releases as the bundled offline copies.
- *
- * CommonJS on purpose: loaded directly by tests without a build step.
- */
-
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -44,12 +24,11 @@ const VALID_MODES = ['tag', 'branch'];
  * @typedef {Object} LsRemoteEntry
  * @property {string} ref
  * @property {string} sha
- * @property {string} [peeledSha] commit sha of an annotated tag
+ * @property {string} [peeledSha]
  */
 
 /**
- * Load and validate the template pin config.
- * @param {string} [configPath] defaults to scripts/template-pin.json
+ * @param {string} [configPath]
  * @returns {PinConfig[]}
  */
 function loadConfig(configPath) {
@@ -75,11 +54,6 @@ function loadConfig(configPath) {
 }
 
 /**
- * Parse `git ls-remote` output ("<sha>\t<ref>" lines). A line whose ref
- * ends in "^{}" is the peeled commit of an annotated tag; it is attached
- * as `peeledSha` on the entry for the stripped base ref instead of
- * becoming an entry of its own. Malformed lines (no separator, empty
- * sha or ref) are ignored.
  * @param {string} stdout
  * @returns {LsRemoteEntry[]}
  */
@@ -109,10 +83,6 @@ function parseLsRemoteTags(stdout) {
 }
 
 /**
- * Extract "<owner>/<repo>" from a GitHub clone url. Accepts the https and
- * ssh shapes, with an optional trailing `.git` or `/`. Any other shape
- * (including other forges) returns undefined — callers turn that into an
- * internal error rather than guessing a repo.
  * @param {string} url
  * @returns {string | undefined}
  */
@@ -192,14 +162,10 @@ function fetchLatestReleaseTag(ghRunner, url) {
 }
 
 /**
- * Resolve a pin to the commit sha to pin against.
- * @param {LsRemoteEntry[]} entries parsed `git ls-remote` output
+ * @param {LsRemoteEntry[]} entries
  * @param {'tag' | 'branch'} mode
- * @param {string} [latestTag] tag mode only: tag_name of the repo's latest
- *     published release (see fetchLatestReleaseTag)
- * @returns {{ sha: string; source: string } | undefined} undefined only in
- *     branch mode when the remote exposes no HEAD/branch; tag mode throws
- *     instead so an inconsistent remote never silently stalls the pin
+ * @param {string} [latestTag]
+ * @returns {{ sha: string; source: string } | undefined}
  */
 function resolvePin(entries, mode, latestTag) {
     if (mode === 'branch') {
@@ -226,15 +192,11 @@ function resolvePin(entries, mode, latestTag) {
 }
 
 /**
- * Runs a git command and returns its result.
  * @typedef {(args: string[], opts?: { cwd?: string; input?: string }) =>
  *     { status: number; stdout: string; stderr: string }} GitRunner
  */
 
 /**
- * A pending pin change: the gitlink `name` moves from the currently pinned
- * `from` sha (undefined when the template is not in the index yet) to `to`,
- * resolved from `source`.
  * @typedef {Object} Update
  * @property {string} name
  * @property {string | undefined} from
@@ -243,11 +205,8 @@ function resolvePin(entries, mode, latestTag) {
  */
 
 /**
- * Read the gitlink shas currently pinned under .template-legacy/ in HEAD's
- * tree (`git ls-tree HEAD .template-legacy/`). Only `160000 commit` entries
- * are kept, keyed by their name below .template-legacy/.
  * @param {GitRunner} runner
- * @returns {Map<string, string>} gitlink name -> pinned sha
+ * @returns {Map<string, string>}
  */
 function readCurrentPins(runner) {
     const res = runner(['ls-tree', 'HEAD', '.template-legacy/']);
@@ -273,22 +232,11 @@ function readCurrentPins(runner) {
 }
 
 /**
- * Compare every config entry's resolved pin against the currently pinned
- * sha. Tag-mode entries resolve to the repo's latest published release
- * (non-draft, non-prerelease, highest release id, see fetchLatestReleaseTag);
- * a repo with no selectable release produces a `(no releases)` note and no
- * update, while a gh api failure throws. Branch-mode entries whose pin
- * cannot be resolved are skipped silently. An update is emitted whenever the
- * resolved sha differs from the pinned one (including templates not pinned
- * at all yet).
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
  * @param {GhRunner} [ghRunner]
- * @param {Record<string, string>} [releases] receives the release tag of
- *     every tag-mode entry that has one, keyed by template category
- * @returns {{ updates: Update[]; notes: string[] }} notes are pre-formatted
- *     report lines for skipped-but-notable entries
- * @throws {Error} when git or the GitHub API fails (CLI exit 2)
+ * @param {Record<string, string>} [releases]
+ * @returns {{ updates: Update[]; notes: string[] }}
  */
 function computeUpdates(
     runner,
@@ -332,12 +280,9 @@ function computeUpdates(
 }
 
 /**
- * Stage the new gitlink shas in the index (`git update-index --cacheinfo`).
- * Index-only staging keeps the worktree untouched; the resulting commit
- * updates the tree without a dirty status.
  * @param {GitRunner} runner
  * @param {Update[]} updates
- * @returns {number} number of gitlinks staged
+ * @returns {number}
  */
 function applyUpdates(runner, updates) {
     let applied = 0;
@@ -358,12 +303,8 @@ function applyUpdates(runner, updates) {
 }
 
 /**
- * Purge everything but the single checked-out commit from a depth-1
- * submodule checkout: remote-tracking refs and tags are deleted by piping
- * `for-each-ref` output into `update-ref --stdin`, then reflogs are expired
- * and unreachable objects pruned so `rev-list --count HEAD` stays at 1.
  * @param {GitRunner} runner
- * @param {string} dir checkout path relative to the repo root
+ * @param {string} dir
  */
 function purgeSubmoduleRefs(runner, dir) {
     const refs = runner([
@@ -412,23 +353,11 @@ function purgeSubmoduleRefs(runner, dir) {
 }
 
 /**
- * Materialize depth-1 pinned checkouts under .template-legacy/. Per config
- * entry the pin is resolved from `git ls-remote` (tag mode: the repo's
- * latest published release, non-draft, non-prerelease, highest release id,
- * via gh api); a repo with no selectable release or a branch repo whose pin
- * cannot be resolved is skipped with a warning. A missing checkout is
- * initialized via `submodule update --init --depth 1`; a checkout not at
- * the pin is moved there with a depth-1 fetch + `reset --hard`. Every
- * visited checkout is purged of extra refs/reflogs/objects afterwards. Flat
- * rule: no --recursive anywhere, so nested submodule content (e.g.
- * .libraries) is never pulled. Prints a `- Synced <name> (<sha>)` line per
- * move.
  * @param {GitRunner} runner
  * @param {PinConfig[]} config
  * @param {GhRunner} [ghRunner]
- * @param {Record<string, string>} [releases] receives the release tag of
- *     every tag-mode entry that has one, keyed by template category
- * @returns {number} number of submodules moved to their pin
+ * @param {Record<string, string>} [releases]
+ * @returns {number}
  */
 function syncSubmodules(
     runner,
@@ -517,7 +446,6 @@ function syncSubmodules(
 }
 
 /**
- * The template category a config entry pins: `.template-<category>`.
  * @param {PinConfig} entry
  * @returns {string}
  */
@@ -526,9 +454,7 @@ function categoryOf(entry) {
 }
 
 /**
- * Render the text of packages/core/src/template-releases.ts: one release
- * line per category, in the order of `tags`.
- * @param {Record<string, string>} tags category -> release tag
+ * @param {Record<string, string>} tags
  * @returns {string}
  */
 function renderTemplateReleases(tags) {
@@ -547,8 +473,6 @@ function renderTemplateReleases(tags) {
 }
 
 /**
- * The tracked module as it sits on disk, line endings normalized to LF;
- * undefined when the file does not exist.
  * @returns {string | undefined}
  */
 function readTemplateReleases() {
@@ -563,8 +487,6 @@ function readTemplateReleases() {
 }
 
 /**
- * The release a module text records for a category; undefined when it has
- * none (including when the module does not exist).
  * @param {string | undefined} text
  * @param {string} category
  * @returns {string | undefined}
@@ -577,15 +499,9 @@ function recordedRelease(text, category) {
 }
 
 /**
- * The release tag of every config category, in config order, for the
- * generated module: the release resolved for the repo, else the one the
- * tracked module records. A repo without a release keeps its pin, so it
- * keeps its recorded tag too.
  * @param {PinConfig[]} config
- * @param {Record<string, string>} resolved category -> release tag, as
- *     filled by computeUpdates / syncSubmodules
+ * @param {Record<string, string>} resolved
  * @returns {Record<string, string>}
- * @throws {Error} when a category has neither a release nor a recorded tag
  */
 function templateReleaseTags(config, resolved) {
     const tracked = readTemplateReleases();
@@ -604,11 +520,8 @@ function templateReleaseTags(config, resolved) {
 }
 
 /**
- * `--check` report lines for a module that differs from what `tags`
- * renders to: one per category whose recorded release differs, or a single
- * line when only the rest of the text differs.
  * @param {Record<string, string>} tags
- * @returns {string[]} empty when the tracked module is current
+ * @returns {string[]}
  */
 function releaseUpdateLines(tags) {
     const tracked = readTemplateReleases();
@@ -625,11 +538,9 @@ function releaseUpdateLines(tags) {
 }
 
 /**
- * Write the module for `tags`, and stage it unless `stage` is false (`--sync`).
  * @param {GitRunner} runner
  * @param {Record<string, string>} tags
  * @param {boolean} stage
- * @throws {Error} when git add fails
  */
 function writeTemplateReleases(runner, tags, stage) {
     fs.writeFileSync(TEMPLATE_RELEASES_FILE, renderTemplateReleases(tags));
@@ -651,18 +562,10 @@ const USAGE = [
 ].join('\n');
 
 /**
- * CLI entry: `--check` reports pending updates (exit 1 when any exist);
- * `--sync` materializes depth-1 pinned checkouts; the default mode applies
- * the pin updates and prints a summary. All three also bring
- * packages/core/src/template-releases.ts in line with the resolved
- * releases: `--check` reports a difference, `--sync` writes the module,
- * the default mode writes and stages it. A branch-mode entry exits 2
- * before anything runs, because the module needs a release for every
- * entry. Git or GitHub API failures print to stderr and exit 2.
- * @param {string[]} argv command-line arguments (no node/script prefix)
- * @param {GitRunner} [runner] git runner; defaults to spawning real git
- * @param {GhRunner} [ghRunner] gh runner; defaults to spawning real gh
- * @returns {number} process exit code
+ * @param {string[]} argv
+ * @param {GitRunner} [runner]
+ * @param {GhRunner} [ghRunner]
+ * @returns {number}
  */
 function main(argv, runner = defaultRunner, ghRunner = defaultGhRunner) {
     let check = false;
@@ -733,8 +636,6 @@ function main(argv, runner = defaultRunner, ghRunner = defaultGhRunner) {
 }
 
 /**
- * Real GitRunner: spawns `git` with piped stdout/stderr. `opts` is forwarded
- * to spawnSync (e.g. cwd, input).
  * @param {string[]} args
  * @param {{ cwd?: string; input?: string }} [opts]
  * @returns {{ status: number; stdout: string; stderr: string }}
@@ -760,9 +661,6 @@ function defaultRunner(args, opts) {
 }
 
 /**
- * Real GhRunner: spawns `gh` with piped stdout/stderr. Spawn failures
- * (gh missing, timeout) surface as status -1 with the error message on
- * stderr so callers fail loudly instead of silently skipping the entry.
  * @param {string[]} args
  * @returns {{ status: number; stdout: string; stderr: string }}
  */
