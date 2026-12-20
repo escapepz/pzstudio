@@ -56,9 +56,10 @@ upload that already landed is retried as a REAL bump on the next free
 patch of the same parity (Channel parity below), the standard marketplace
 practice.
 
-Promotion to `latest` happens by dist-tagging the **verified `-next` build**
-(Step 7). Publishing the bare version is a deliberate latest-channel build,
-not part of the routine flow.
+`latest` moves only after the owner's manual test and the `42.22.0-dev` →
+`main` graduation: a normal graduation publishes the bare version with
+`--tag latest` (Graduation run). Promoting the `-next` build by dist-tag
+(Step 7) exists only for a burned bare name.
 
 Marketplace versions are immutable (no unpublish): rejected uploads burn
 nothing, and a broken upload that already landed is retried as a REAL bump
@@ -208,7 +209,7 @@ changelogs in the graduation prep commit (Graduation run).
 
 Before starting, verify:
 
-- [ ] Submodules are populated in this checkout (`git submodule update --init`) — a fresh worktree ships empty template stubs, and packing one carries an empty `dist/.template-legacy/`: the packlist check still passes (the stamp file is present) while offline `new` fails its smoke with "No valid cached or legacy template found".
+- [ ] Submodules are populated in this checkout at their pinned commits — run `node scripts/pin-template-legacy.js --sync` from the repo root (needs `git` and an installed, authenticated `gh`; see `AGENTS.md`). Do not use plain `git submodule update` — it deepens the shallow template history. A fresh worktree ships empty template stubs, and packing one carries an empty `dist/.template-legacy/`: the packlist check still passes (the stamp file is present) while offline `new` fails its smoke with "No valid cached or legacy template found".
 - [ ] `npm whoami` — you are logged into the target registry as the `@pzstudio` scope owner.
 - [ ] `@pzstudio` scope is writable (you have permission to publish).
 - [ ] Target registry is correct (`npm config get registry`).
@@ -222,8 +223,9 @@ Before starting, verify:
 ## Step 0 — Stamp the publish version (next channel)
 
 Next-channel (odd-patch) cycles only — a graduation run skips Steps 0, 5
-and 7 and publishes the committed bare version instead (see Graduation
-run).
+and 7 and publishes the committed bare version with `--tag latest` instead
+(see Graduation run). A next-channel cycle skips Step 7 too: the promote
+exists only for a burned bare name.
 
 Bump the package to `${PUB_VERSION}` BEFORE building — `build.json` and the
 bundled legacy-template stamps embed the version, so everything in the
@@ -232,6 +234,20 @@ artifact must carry the same value:
 ```bash
 cd packages/cli
 npm version "${PUB_VERSION}" --no-git-tag-version --allow-same-version
+```
+
+In PowerShell (Windows PowerShell 5.1 or 7), from the repo root:
+
+```powershell
+$VERSION = node -p "require('./packages/cli/package.json').version"   # bare logical version
+$TS = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()                    # unix seconds, as `date +%s`
+$PUB_VERSION = "$VERSION-next.$TS"
+
+Push-Location packages\cli
+npm version "$PUB_VERSION" --no-git-tag-version --allow-same-version
+Pop-Location
+
+node -p "require('./packages/cli/package.json').version"               # must print $PUB_VERSION
 ```
 
 `package.json` is now intentionally dirty; it is restored in Step 8. The
@@ -283,7 +299,7 @@ This script performs all acceptance gate checks in an **isolated OS temp project
 - `npm install <exact-tgz>` into the temp project.
 - `npm ls --omit=dev` — must be clean (no unmet deps, no extraneous).
 - **Metadata:** version matches the source `package.json`; the only runtime dep is `@parcel/watcher`; no `workspace:*` references; no root `main`/`types` (embedders must use `@pzstudio/cli/api`); the packed `LICENSE` matches the repo `LICENSE.md` byte-for-byte.
-- **Bin smoke:** `pzstudio --version` and `pzstudio --help` succeed; pure invocation leaves no `~/.pzstudio`.
+- **Bin smoke:** `pzstudio --version` and `pzstudio --help` succeed; a pure invocation scaffolds `~/.pzstudio/config.json` in the isolated HOME.
 - **Library smoke:** `require("@pzstudio/cli/api")` returns the API functions; embedded `runCLI("new", ..., { flags: ["--offline"] })` creates a real project from the bundled `/api` surface, and the bin surface does the same (proving `__dirname`-relative resource resolution survives bundling on both entries).
 - **Negative smoke:** `require("@pzstudio/cli")` yields `ERR_PACKAGE_PATH_NOT_EXPORTED` — there is no supported package-root library import.
 - **Type consumer:** isolated `tsc --noEmit` with `module: NodeNext, moduleResolution: NodeNext, strict: true, skipLibCheck: false` compiles the import from `@pzstudio/cli/api` exit 0.
@@ -328,7 +344,9 @@ If publish succeeds, proceed to Step 6. If it fails:
 **On failure DO NOT promote / DO NOT rebuild+republish the same version.**
 Published name@version pairs are not reusable, and an unpublished version
 name stays burned forever. Fix the root cause, take a **fresh timestamp**
-(`TS="$(date +%s)"`, re-derive `${PUB_VERSION}`), then restart at Step 0:
+(`TS="$(date +%s)"`, re-derive `${PUB_VERSION}`; in PowerShell
+`$TS = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`, re-derive
+`$PUB_VERSION`), then restart at Step 0:
 stamp → build → pack → smoke → publish the new `-next` version to `next`.
 Optionally `npm deprecate` the failed version. The bare `${VERSION}` is
 never consumed by this flow, so it stays available as the release identity.
@@ -353,6 +371,12 @@ Both must succeed. If either fails, investigate (possible registry CDN lag; retr
 
 ## Step 7 — Promote `next` → `latest`
 
+**Graduation-only** — never run this during a next-channel cycle: `latest`
+moves only after the owner's manual test and the `42.22.0-dev` → `main`
+graduation, and a normal graduation publishes the bare version with
+`--tag latest` (Graduation run, step 3). This promote exists only for a
+burned bare name (below).
+
 ```bash
 npm dist-tag add @pzstudio/cli@${PUB_VERSION} latest
 ```
@@ -367,7 +391,7 @@ allowed when the bare version was deleted from npmjs (concrete case:
 or republish under the bare version just to make `latest` show a clean
 string — the promoted `-next` build is the accepted `latest`.
 
-Known tradeoff (accepted, next-channel cycles only): semver ranges like
+Known tradeoff (accepted, burned-name promote only): semver ranges like
 `^0.42210.0` never match a prerelease build; range consumers move again
 when the graduation publishes the next even-patch bare version (Graduation
 run, step 4).
@@ -551,9 +575,11 @@ If a promoted release is broken in production:
    once published, and an unpublished name stays burned forever.
 2. Fix the issue in the codebase (the logical `${VERSION}` in git does not
    need to move for an npm-side fix).
-3. Take a fresh timestamp and re-run Steps 0–8 with the new
+3. Take a fresh timestamp and re-run Steps 0–6 and 8 with the new
    `${PUB_VERSION}`.
-4. Re-promote (Step 7).
+4. Put the fix on `latest` through a graduation: after the owner's manual
+   test, the Graduation run publishes the bare version with `--tag latest`;
+   re-promote (Step 7) only for a burned bare name.
 5. Optionally `npm deprecate @pzstudio/cli@<broken-pub-version> "Fixed in @<new-pub-version>"`.
 
 ---
@@ -563,5 +589,5 @@ If a promoted release is broken in production:
 The full pipeline can run in CI with:
 - Node 20+ environment.
 - Registry credentials via `NPM_TOKEN` env var (for publish).
-- Repo checkout with submodules (`git clone --recurse-submodules`).
+- Repo checkout populated with `node scripts/pin-template-legacy.js --sync` (needs an authenticated `gh`; never `--recursive` — see `AGENTS.md`).
 - No workspace dependencies required at smoke-test time (the tgz is self-contained).
