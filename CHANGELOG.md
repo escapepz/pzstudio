@@ -41,10 +41,10 @@ tool-only releases. Game compatibility is declared separately in
   `project.json` files, and with no `outdir` on either tier the build
   writes `dist/` only.
 - **`watch` defaults to the outputs `build.target` selects** — with no
-  target flag, Development Sync watches the `project.json` `build.target`
-  outputs (both by default) and its start line names `build.target` as the
-  variant source; `--production`, `--development` and `--both` still
-  override it.
+  target flag, `pzstudio watch` watches the `project.json` `build.target`
+  outputs (both by default; the extension toggle still syncs both) and, when
+  `build.target` is set, its start line names it as the variant source;
+  `--production`, `--development` and `--both` still override it.
 - **Per-item output marker** — every workshop item a build produces carries
   a `.pzstudio-output.json` marker at its root; the deployment cascade
   adopts a `dist/` item only when the marker is present and its `projectId`
@@ -149,10 +149,10 @@ tool-only releases. Game compatibility is declared separately in
 - **Deleting `workshop/preview.png` removes it from the synced output** — development sync propagates a deleted or renamed preview instead of shipping the old image.
 - **Development sync rebuilds a vanished output folder** — if `dist/<Item>` was removed while sync was running (for example by `pzstudio clean` in another terminal), the next save performs a full rebuild instead of writing a partial item.
 - **Mod ids must be safe folder names** — `project.json` validation rejects ids that contain path separators, a drive colon, Windows-invalid characters or reserved device names; `rename` refuses such a new id before touching anything, and `delete` never removes a path outside the project.
-- **`add` and `new` refuse a name whose mod id is not a safe folder name** — a name such as `Nul` or `Com1` no longer creates a project that validation then rejects; the command stops with exit 2 before anything is written.
+- **`add` and `new` refuse a name whose mod id is not a safe folder name** — a name such as `Nul` or `Com1` no longer creates a project that validation then rejects; the command stops with exit 2 before anything is written to the project.
 - **`rename` rewrites whole words only** — renaming `test` no longer corrupts `latest` or `testmap`; URLs and folder paths that contain the old id are left alone, and `.git`, link targets and ignored files are never rewritten.
 - **`rename` moves the mod folder instead of copying it** — `.git`, `.github`, `.gitmodules`, `.gitkeep` and ignored files survive a rename, a mod containing a junction can be renamed, and a locked folder makes the command stop before anything changes.
-- **An unreadable `~/.pzstudio/config.json` is never overwritten** — `outdir` and `usage on|off` refuse with exit 1 and leave the file untouched (fix it or delete it to start from the defaults); every config write goes through a temp file, and a command that falls back to defaults says so once.
+- **An unreadable `~/.pzstudio/config.json` is never overwritten** — `outdir` and `usage on|off` refuse with exit 1 and leave the file untouched (fix it or delete it to start from the defaults); every config write goes through a temp file, and a command that falls back to defaults after a read or validation error says so once.
 - **Template defaults follow the pinned template releases** — the online project, mod, workshop and language templates of a fresh install now resolve to the same releases as the bundled offline copies; an existing `~/.pzstudio/config.json` keeps the refs it already records.
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)

@@ -166,7 +166,7 @@ export function renameCmd(oldModId: string, newModId: string) {
 
     if (oldModId.toLowerCase() === newModId.toLowerCase()) {
         throw new CliError(
-            `Cannot rename '${oldModId}' to '${newModId}': the names differ only by letter case, and this file system treats both as the same folder.`,
+            `Cannot rename '${oldModId}' to '${newModId}': the names differ only by letter case, which Windows and default macOS file systems treat as the same folder.`,
             {
                 tryHint:
                     'Rename it in two steps, for example mymod → mymod_tmp → MyMod.',

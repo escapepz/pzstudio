@@ -94,8 +94,11 @@ export function addCmd(modName: string, modId?: string) {
     }
 
     if (!isValidModId(modId)) {
+        const origin = typedModId
+            ? `It was given as '${typedModId}'.`
+            : `It was derived from '${modName}'.`;
         throw new CliUsageError(
-            `Invalid mod id '${modId}' for command [add]: it must be a safe folder name (no path separators, drive colon or reserved device names). It was derived from '${modName}'.`,
+            `Invalid mod id '${modId}' for command [add]: it must be a safe folder name (no path separators, drive colon or reserved device names). ${origin}`,
         );
     }
 

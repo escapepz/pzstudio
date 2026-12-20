@@ -702,7 +702,9 @@ describe('BuildSession (fs-driven sync engine)', () => {
             },
         ]);
         expect(result.errors).toHaveLength(1);
-        expect(result.errors[0]).toMatch(/EBUSY|in use/);
+        expect(result.errors[0]).toBe(
+            'EBUSY: busy (the file or folder is in use by another program — a full rebuild re-applies the change)',
+        );
         expect(
             await fs.readText(
                 `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
@@ -814,7 +816,9 @@ describe('BuildSession (fs-driven sync engine)', () => {
         ]);
         failWrites = false;
         expect(result.errors).toHaveLength(1);
-        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.errors[0]).toBe(
+            "EBUSY: resource busy, open 'hello.lua' (the file or folder is in use by another program — a full rebuild re-applies the change)",
+        );
         expect(result.incremental).toBe(0);
 
         const second = await session.apply([

@@ -115,12 +115,18 @@ Behavior notes:
   included; the scaffold never touches an existing file.
 - Migrated automatically at startup when the legacy shape is detected (two reporting
   layers — see `01-root-flow.md`).
-- Unreadable on load (unparseable JSON, not an object, or failing validation) → one
-  warning per command + in-memory defaults; read-only commands keep running, and
-  `--version`/`--help` read nothing and print nothing.
+- Unreadable on load, the command runs on in-memory defaults.
+  Unparseable JSON gives one warning per command; a file that parses but fails
+  validation (not being an object is one such failure) warns on the commands that
+  validate the config (`build`, `watch`, `outdir`, `usage on|off|status`).
+  Read-only commands keep running, and `--version`/`--help` read nothing and
+  print nothing.
 - **Such a file is never replaced.** `outdir`, `usage on|off` and `migrate` refuse with
   exit 1 — `Cannot save ~/.pzstudio/config.json: the existing file is not valid.` — and
-  leave the bytes as they were: fix the file, or delete it to start from the defaults.
+  leave the bytes as they were: fix the file, or delete it to start from the defaults
+  (`migrate` refuses this way only when it has a config to write: a file that does
+  not parse stops the command earlier with its own parse error, and one already in
+  the current shape is reported as up to date and left alone).
   The automatic startup migration skips its write the same way and warns
   `Failed to persist config migration`. An empty file counts as missing keys and is
   still replaced.

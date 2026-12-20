@@ -243,7 +243,7 @@ describe('renameCmd', () => {
         expect(error).toBeInstanceOf(CliError);
         expect(error).toMatchObject({
             problem:
-                "Cannot rename 'old_mod' to 'Old_Mod': the names differ only by letter case, and this file system treats both as the same folder.",
+                "Cannot rename 'old_mod' to 'Old_Mod': the names differ only by letter case, which Windows and default macOS file systems treat as the same folder.",
             tryHint:
                 'Rename it in two steps, for example mymod → mymod_tmp → MyMod.',
         });

@@ -201,6 +201,30 @@ describe('add command e2e', () => {
         expect(workspace.read('project.json')).toBe(before);
     });
 
+    it('names the typed id, not the mod name, when a typed mod id is a Windows device name', async () => {
+        workspace.write(
+            'project.json',
+            JSON.stringify({
+                workshop: { title: 'P', visibility: 'public', tags: [] },
+                mods: {},
+                excludes: [],
+            }),
+        );
+        const before = workspace.read('project.json');
+
+        const result = await workspace.run('add', ['My Mod', 'Com1']);
+
+        workspace.assertFailure(result, 2);
+        workspace.assertStderr(
+            result,
+            "Invalid mod id 'com1' for command [add]",
+        );
+        workspace.assertStderr(result, "It was given as 'Com1'.");
+        expect(result.stderr.join('\n')).not.toContain('It was derived from');
+        expect(fs.readdirSync(workspace.dir)).toEqual(['project.json']);
+        expect(workspace.read('project.json')).toBe(before);
+    });
+
     it('should retain normalization of an explicit valid id', async () => {
         workspace.write(
             'project.json',

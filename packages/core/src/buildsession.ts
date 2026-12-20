@@ -347,7 +347,7 @@ function isMissingSource(e: unknown): boolean {
 function describeError(e: unknown): string {
     const message = e instanceof Error ? e.message : String(e);
     if (isLockError(e)) {
-        return `${message} (the folder is in use by another program — the change will be re-applied on the next save or full rebuild)`;
+        return `${message} (the file or folder is in use by another program — a full rebuild re-applies the change)`;
     }
     return message;
 }

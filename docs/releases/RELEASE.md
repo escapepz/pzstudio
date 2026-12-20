@@ -272,6 +272,8 @@ If the build fails, fix the root cause before proceeding.
 
 ## Step 2 — Pack once
 
+From `packages/cli`:
+
 ```bash
 node pack-artifact.mjs <release-dir>
 ```
@@ -290,9 +292,13 @@ If this step fails, diagnose and rebuild (back to Step 1).
 
 ## Step 3 — Isolated smoke test
 
+From `packages/cli`:
+
 ```bash
 node pack-smoke.mjs <exact-tgz>
 ```
+
+Where `<exact-tgz>` is the absolute tarball path read from the Step 2 output.
 
 This script performs all acceptance gate checks in an **isolated OS temp project** (never under the repo to avoid climbing to ancestor `node_modules`):
 
@@ -312,9 +318,13 @@ If any check fails, diagnose, fix, rebuild (Step 1), pack (Step 2), then re-smok
 
 ## Step 4 — Golden-path smoke (3 HOMEs)
 
+From `packages/cli`:
+
 ```bash
 node pack-golden.mjs <exact-tgz>
 ```
+
+Where `<exact-tgz>` is the same absolute tarball path read from the Step 2 output.
 
 Installs the exact tarball once and walks the user golden path in three NON-REUSED isolated HOMEs:
 
@@ -399,6 +409,8 @@ run, step 4).
 ## Step 8 — Restore the logical version
 
 Only AFTER Step 5 (publish) has succeeded:
+
+From the repo root:
 
 ```bash
 cd packages/cli
