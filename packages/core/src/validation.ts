@@ -6,8 +6,8 @@ import { PROJECT_SCHEMA_VERSION } from './schema-version';
  */
 export interface ValidationError {
     location: string;
-    problem: string; // What is wrong (e.g., "Must be one of: public, friendsOnly, private, unlisted")
-    impact: string; // How to fix it or why it matters (e.g., "PZ requires a valid visibility to publish to the Workshop")
+    problem: string;
+    impact: string;
 }
 
 /**

@@ -4,25 +4,12 @@ import type {
     ProjectFileSystem,
 } from '@pzstudio/platform';
 
-/** Leaf semantics of the guarded mutation (doc 17 §11.2). */
 export type MutationLeafMode = 'write' | 'delete';
 
-/** Route-guard options shared by the executor and the session mutations. */
 export interface MutationRouteOptions {
-    /**
-     * The configured build output root (config.outdir) every guarded
-     * mutation must stay below. When absent the guard is inactive and
-     * callers keep today's behavior — every Core production path names its
-     * root (BuildSession always does).
-     */
     outputRoot?: string;
 }
 
-/**
- * Splits a plan-space path into '/'-separated segments. Backslashes fold to
- * '/' and empty segments drop — the same normalization execute.ts applies
- * (joinPath/pathSegments), kept local so this module never cycles into it.
- */
 function pathSegments(path: string): string[] {
     return path
         .replace(/\\/g, '/')
@@ -75,11 +62,6 @@ function isNoSuchEntryError(e: unknown): boolean {
     );
 }
 
-/**
- * Lists a route directory for authorization: null when the directory is not
- * there (everything below is fresh creation); any other listing failure
- * throws an explicit authorization error — never a swallowed skip.
- */
 export async function listRouteDirectory(
     fs: ProjectFileSystem,
     operation: string,
@@ -101,14 +83,6 @@ export async function listRouteDirectory(
     }
 }
 
-/**
- * Looks a plan-spelled name up in a directory listing: an exact on-disk
- * match wins; otherwise a unique case-insensitive match counts only when a
- * stat of the plan spelling succeeds — the resolveDestinationChain witness
- * rule (a case-variant stored entry is the same directory on a
- * case-insensitive host; on a case-sensitive host the twin is a distinct
- * path and stays untouched).
- */
 export async function lookupRouteEntry(
     fs: ProjectFileSystem,
     parentUri: string,
@@ -134,7 +108,6 @@ export async function lookupRouteEntry(
     return variants[0];
 }
 
-/** The actionable refusal for an alias component on a mutation route. */
 export function aliasRouteError(
     operation: string,
     targetPath: string,
@@ -146,17 +119,6 @@ export function aliasRouteError(
     );
 }
 
-/**
- * Authorizes a mutating operation's route before the filesystem is touched.
- *
- * Walks the components of `targetPath` strictly below `outputRoot` (a
- * delete's leaf excluded — removing a link is leaf-local) and refuses when
- * any existing component is a `symbolicLink` listing entry: the OS would
- * resolve the mutation through it into content the plan never spelled.
- * Missing components authorize everything below them as fresh creation; an
- * unverifiable route component (listing failure other than not-there) fails
- * the operation. A target outside the declared root is refused outright.
- */
 export async function assertNoAliasRoute(
     fs: ProjectFileSystem,
     outputRoot: string | undefined,
@@ -208,25 +170,6 @@ export async function assertNoAliasRoute(
     }
 }
 
-/**
- * E1 (doc 15 §1) — the ownership decision the alias guard explicitly
- * leaves open ("ownership is E1's decision, not this guard's"): whether a
- * destructive destination may be replaced at all. Stage-1 is a fail-closed
- * refusal boundary around the session's destructive windows: a destination
- * may be replaced only when the engine can prove the content there is its
- * own (the destination lies at or below a subtree this session produced),
- * or that there is nothing to preserve (absent, or a directory with zero
- * entries — dot entries included, so a folder holding only hidden files
- * is NOT empty; a non-directory entry at the destination is content).
- * Every other destination is refused BEFORE any mutation: unproven
- * content is never silently deleted or adopted.
- *
- * Disclosed residuals: the scan narrows but cannot close the
- * scan-to-delete window (doc 17 B6/A6 TOCTOU — a concurrent retarget or
- * insertion between the check and the deletion still lands), and
- * hard-linked leaves stay invisible to every listing. This is containment
- * plus disclosure, not a proven all-schedules guarantee.
- */
 export async function assertOwnedOrEmptyDestination(
     fs: ProjectFileSystem,
     operation: string,
@@ -246,16 +189,6 @@ export async function assertOwnedOrEmptyDestination(
     throw unownedDestinationError(operation, destination);
 }
 
-/**
- * The E1 write boundary: the same ownership/emptiness decision as
- * assertOwnedOrEmptyDestination, for operations that create or overwrite
- * rather than delete. A write may land only inside output the session can
- * prove its own, or into a destination that is verifiably empty (the
- * write itself then establishes the engine's territory there). A missing
- * leaf is never proof that its parent output tree is safe — callers make
- * this decision at the destination boundary (the variant root), not at
- * the leaf.
- */
 export async function assertWritableOwnedOrEmptyDestination(
     fs: ProjectFileSystem,
     operation: string,
@@ -324,14 +257,6 @@ async function resolvesInsideRoot(
     }
 }
 
-/**
- * Whether nothing at `destination` needs preserving: absent, or a
- * directory with zero entries. Dot entries count as content (the listing
- * is complete — a folder holding only hidden files is not empty), and a
- * non-directory entry at the destination is content, not emptiness. A
- * destination whose state cannot be read fails closed: an authorization
- * error from the route listing, or the explicit unreadable-state refusal.
- */
 export async function isEmptyDestination(
     fs: ProjectFileSystem,
     operation: string,
@@ -358,10 +283,6 @@ export async function isEmptyDestination(
     return entries === null || entries.length === 0;
 }
 
-/**
- * The actionable E1 refusal for content that cannot be proven safe to
- * delete.
- */
 export function unownedDestinationError(
     operation: string,
     destination: string,
@@ -371,10 +292,6 @@ export function unownedDestinationError(
     );
 }
 
-/**
- * The actionable E1 refusal for a write into content the engine cannot
- * prove its own.
- */
 export function unownedWriteDestinationError(
     operation: string,
     destination: string,
@@ -384,7 +301,6 @@ export function unownedWriteDestinationError(
     );
 }
 
-/** The fail-closed E1 refusal for a destination whose state cannot be read. */
 export function unverifiableDestinationError(
     operation: string,
     destination: string,

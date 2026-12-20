@@ -1,10 +1,3 @@
-/**
- * Pure defaulting/normalization helpers for project configuration.
- *
- * These live in core because every loader (CLI readProjectConfig, the future
- * loadProject contract, the web workspace) must normalize a raw parsed
- * project.json the same way before validating it.
- */
 import type { IProjectConfig } from './project';
 
 /**
@@ -59,26 +52,13 @@ export function formatTitleToId(title: string): string {
     return title
         .toLowerCase()
         .replace(/\s+/g, '_')
-        .replace(/[^a-z0-9_]/g, ''); // Remove any other special characters
+        .replace(/[^a-z0-9_]/g, '');
 }
 
-/**
- * The characters a folder name must never hold: both path separators, the
- * Windows drive colon and the characters Windows forbids in file names.
- */
 const UNSAFE_FOLDER_NAME_CHARS = /[\\/:*?"<>|]/;
 
-/**
- * The device names Windows reserves. A folder carrying such a name, in any
- * letter case and with or without an extension, addresses the device instead
- * of the folder.
- */
 const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-/**
- * Reports whether a string holds a C0 control character (U+0000–U+001F) or
- * DEL (U+007F).
- */
 function hasControlCharacter(value: string): boolean {
     for (let i = 0; i < value.length; i++) {
         const code = value.charCodeAt(i);

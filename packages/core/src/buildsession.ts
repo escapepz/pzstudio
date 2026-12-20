@@ -1,21 +1,3 @@
-/**
- * BuildSession — the Development Sync Engine.
- *
- * ONE engine drives `pzstudio build`, `pzstudio watch` and the VS Code
- * auto-sync: hosts watch their own filesystems (chokidar, FileSystemWatcher)
- * and feed file deltas into apply(); the session classifies them and keeps
- * the workshop outputs in sync with the smallest correct amount of work:
- *
- * - plain file deltas (CREATE/CHANGE/DELETE) are applied incrementally;
- * - anything with planner-level semantics (mod.info generation, ignore-rule
- *   files) falls back to a scoped rebuild of the affected mod;
- * - structural changes (project.json) trigger a full rebuild through the
- *   pure planner, exactly like `pzstudio build`.
- *
- * The session is host-agnostic: it plans and executes through the injected
- * ProjectFileSystem and asks the host for fresh plan inputs (config,
- * template dir, source snapshots) whenever it needs to re-read the world.
- */
 import type { ProjectFileSystem } from '@pzstudio/platform';
 import {
     collectIncludedModIds,
@@ -55,7 +37,6 @@ export interface FileDelta {
     path: string;
 }
 
-/** Normalizes a path for comparison (never for filesystem access). */
 function normalizePath(path: string): string {
     return path.replace(/\\/g, '/').replace(/\/+$/, '');
 }
@@ -357,26 +338,8 @@ export class BuildSession {
     private planInput: Omit<PlanBuildInput, 'variant'> | undefined;
     private variants: BuildVariant[] = [];
     private stopped = false;
-    /** Serializes apply()/rebuild() so overlapping saves cannot interleave. */
     private queue: Promise<unknown> = Promise.resolve();
-    /**
-     * Output subtrees this session has itself produced (variant roots and
-     * mod folders it rebuilt) — the E1 ownership evidence. Destructive
-     * rebuilds may replace content only inside these, or at destinations
-     * that are verifiably empty; everything else fails closed. Scoped by
-     * DEC-2=c (Owner, 2026-11-07) to destinations inside a configured
-     * mod's source folder: an out-of-mod output root is adopted exactly
-     * as `pzstudio build` always has.
-     */
     private readonly ownedOutputPaths: Set<string> = new Set();
-    /**
-     * Variant roots whose last full rebuild failed. What is left there —
-     * nothing, or half an item — must not be written into: every batch with
-     * something to write rebuilds them first, and buildVariants claims them
-     * again when a rebuild succeeds. The session keeps its claim on purpose:
-     * it is what lets that rebuild replace the half item inside a mod's
-     * source folder. Cleared when a full rebuild completes without error.
-     */
     private readonly rootsNeedingRebuild: Set<string> = new Set();
 
     constructor(host: BuildSessionHost) {
@@ -387,28 +350,11 @@ export class BuildSession {
         this.host.log?.(level, message);
     }
 
-    /**
-     * The ownership key a successful write should claim for its variant
-     * root, or undefined when the root is already owned (the steady state:
-     * no scan, no behavior change for legitimate output).
-     */
     private unclaimedRootKey(outPath: string): string | undefined {
         const key = ownershipKey(outPath);
         return this.ownedOutputPaths.has(key) ? undefined : key;
     }
 
-    /**
-     * DEC-2=c (Owner, 2026-11-07): the Stage-1 ownership boundary guards
-     * only destinations inside a configured mod's source folder — the
-     * case-6 layout (doc 15 §1) where an output root nested in the mod
-     * source adopts and destroys user-placed content on the next build.
-     * Destinations outside every mod folder keep the committed adoption
-     * behavior: a fresh session may replace its configured output root
-     * exactly as `pzstudio build` always has. This is a recorded,
-     * temporary deviation from doc 18 B1-A (receipt-less content
-     * preserved everywhere) until the receipt ledger (doc 18 §2–§9)
-     * provides cross-session ownership evidence.
-     */
     private guardsE1Territory(
         destination: string,
         planInput: Omit<PlanBuildInput, 'variant'>,
@@ -689,17 +635,6 @@ export class BuildSession {
         return result;
     }
 
-    /**
-     * A variant root this session produced can disappear while the session
-     * is running (`pzstudio clean` in another terminal, a manual delete);
-     * writing into it incrementally would re-create a partial item, so the
-     * batch is preceded by a full rebuild — through doFullRebuild, which
-     * keeps the E1 and alias guards. A root whose last rebuild failed is
-     * rebuilt again whether or not it exists. Only a not-found answer heals:
-     * a root the probe cannot read is left to the batch's own guards, and an
-     * unclaimed root is not this session's to rebuild. Returns true when a
-     * rebuild ran; its outcome is in `result` (`fullRebuild`, `errors`).
-     */
     private async healVanishedVariantRoots(
         result: SessionApplyResult,
     ): Promise<boolean> {
@@ -891,8 +826,6 @@ export class BuildSession {
             const raw = await this.host.fs.read(descriptionPath);
             descriptionLines = decodeUtf8(raw).split(/\r?\n/);
         } catch (e) {
-            // A missing file clears the description, as a full build does;
-            // any other read failure leaves both outputs untouched.
             if (!isMissingSource(e)) {
                 result.errors.push(
                     `workshop.txt not rewritten: reading '${descriptionPath}' failed (${describeError(
@@ -983,8 +916,6 @@ export class BuildSession {
         for (const variant of this.variants) {
             try {
                 if (templatePreview) {
-                    // A full build leaves the template's preview in place
-                    // when the project has none.
                     await this.writePreview(
                         variant,
                         'delete',
@@ -1014,15 +945,6 @@ export class BuildSession {
         }
     }
 
-    /**
-     * Writes one variant's `preview.png` behind the write-side guards: the
-     * route check in write mode, because a write follows a link at the leaf,
-     * and, for a guarded unclaimed root, the write boundary. `read` runs only
-     * once the guards passed, so a refused variant never reads its source.
-     *
-     * `requireOwnedLeaf` is the restore's extra guard: it replaces the
-     * project's preview, so what sits at the leaf must be owned or empty too.
-     */
     private async writePreview(
         variant: BuildVariant,
         action: 'copy' | 'delete',

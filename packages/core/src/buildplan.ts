@@ -1,12 +1,3 @@
-/**
- * Pure build planner for PZ workshop output.
- *
- * This module is deliberately free of any I/O (fs/path/child_process): it takes
- * a fully-resolved project config plus a snapshot of the source tree state and
- * returns the ordered list of operations an adapter must execute to produce a
- * workshop build. The Node adapter lives in src/lib/commands/build.ts; a
- * browser adapter (web export as .zip) can consume the same plan.
- */
 import type { IProjectConfig } from './project';
 import { modInfoText, patchModInfoId, workshopText } from './textgen';
 

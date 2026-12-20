@@ -1,14 +1,3 @@
-/**
- * Unified project diagnostics — the single source both `pzstudio doctor`
- * and the VS Code explorer consume, so validation is never duplicated per
- * host.
- *
- * The engine is host-blind: it walks the project through the injected
- * ProjectFileSystem (URIs in, data out), asks PlatformCapabilities instead
- * of branching on the host, and reports findings as plain Diagnostic data.
- * Hosts stay responsible for gathering the host-specific inputs (resolved
- * output directory, template cache location, the running game build).
- */
 import type {
     FileStat,
     PlatformCapabilities,
@@ -150,7 +139,6 @@ export function matchBuildCompatibility(
     return true;
 }
 
-/** File names the workshop folder should carry, with their importance. */
 const WORKSHOP_FILES: { name: string; severity: DiagnosticSeverity }[] = [
     { name: 'description.txt', severity: 'warning' },
     { name: 'preview.png', severity: 'info' },
