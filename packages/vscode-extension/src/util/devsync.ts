@@ -91,9 +91,7 @@ export class DevSyncController implements vscode.Disposable {
                 vscode.workspace.getWorkspaceFolder(projectUri);
             const watcherBase = workspaceFolder
                 ? new vscode.RelativePattern(workspaceFolder.uri, '**/*')
-                : // resolves inside a workspace folder); the historical
-                  // project-dir base stays the fail-open fallback.
-                  new vscode.RelativePattern(projectUri, '**/*');
+                : new vscode.RelativePattern(projectUri, '**/*');
             let watcher: vscode.FileSystemWatcher;
             try {
                 watcher = vscode.workspace.createFileSystemWatcher(watcherBase);
