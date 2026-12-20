@@ -6,31 +6,6 @@ import * as cp from 'child_process';
 
 vi.mock('child_process');
 
-/**
- * The day23 Kai journey (d23-F1 FRICTION P1) pinned as ground truth.
- *
- * The sweep recorded: `pzstudio new 'Kai Test Lab' kai_radio_mod --offline`
- * exit 0, then "add exit undefined" and "Kai's own project could not be
- * built". The dossier streams hold NO add or build step at all: the harness
- * gated the rest of the leg on fs.existsSync(<workspace>/kai_test_lab/
- * project.json) — the TITLE-SLUG dir — while the CLI's contract names the
- * project dir by the MOD ID argument (new.ts: projectPath =
- * join(destDir, modId); the stdout "Next: cd '<projectPath>'" line states
- * it). The gate came back false, addRun stayed null, and `addRun?.exit`
- * evaluated to undefined through optional chaining — add never ran, so no
- * explicit exit code was ever in play, and build/TESTS-wiring never ran
- * either.
- *
- * The product contract these pins hold:
- * - `new <title> <modId>` creates the project at the mod-id dir and prints
- *   the real path on stdout (the discovery hook the harness had);
- * - `add <modName> <modId>` — Kai's exact invocation shape — resolves an
- *   explicit exit code on every path: 0 on success; 1 with an expect-style
- *   error message on failure (duplicate id, no project). Never silent,
- *   never an undefined outcome;
- * - Kai's full flow (new → add → entry fixtures → build) ends in a project
- *   that BUILDS, with the dist layout the RED-GREEN leg targets.
- */
 describe('kai flow e2e (d23-F1: the journey gate probed the title-slug dir; the product names it by the mod id and always resolves explicit exits)', () => {
     let workspace: E2ETestWorkspace;
 
@@ -48,7 +23,6 @@ describe('kai flow e2e (d23-F1: the journey gate probed the title-slug dir; the 
         workspace.cleanup();
     });
 
-    /** Kai's module-table entry fixture (day23 kaiEntryFixture). */
     function kaiEntryFixture(modId: string, title: string): string {
         return `local M = {}
 
@@ -78,19 +52,14 @@ return M
         ]);
         workspace.assertSuccess(result);
 
-        // The contract dir: named by the mod id argument, carrying the
-        // project.json the journey gate probes.
         expect(
             fs.existsSync(
                 path.join(workspace.dir, 'kai_radio_mod', 'project.json'),
             ),
         ).toBe(true);
-        // The dir the d23 harness gated on never exists.
         expect(fs.existsSync(path.join(workspace.dir, 'kai_test_lab'))).toBe(
             false,
         );
-        // The product states the real dir on stdout ("Next: cd '<path>'") —
-        // the discovery hook available to any journey.
         const stdout = result.stdout.join('\n');
         expect(stdout).toContain('Next: cd ');
         expect(stdout).toContain('kai_radio_mod');
@@ -111,9 +80,7 @@ return M
             projectDir,
         );
 
-        // The d23-F1 exit contract: an explicit 0 on the success path.
         expect(addResult.exitCode).toBe(0);
-        // The post-add existence probe the journey gates on.
         expect(fs.existsSync(path.join(projectDir, 'kai_ui_mod', '42'))).toBe(
             true,
         );
@@ -158,8 +125,6 @@ return M
             '--offline',
         ]);
         workspace.assertSuccess(newResult);
-        // The harness's believed project dir, as the gate saw it: a dir
-        // without project.json under the workspace root.
         const mispredictedDir = path.join(workspace.dir, 'kai_test_lab');
         fs.mkdirSync(mispredictedDir, { recursive: true });
 
@@ -173,7 +138,6 @@ return M
         expect(addResult.stderr.join('\n')).toContain(
             'No pzstudio project found.',
         );
-        // Nothing was scaffolded into the mispredicted dir.
         expect(fs.readdirSync(mispredictedDir)).toEqual([]);
     });
 
@@ -193,7 +157,6 @@ return M
             ),
         );
 
-        // Kai's entry fixtures for BOTH mods (the day23 fixture-write step).
         for (const [modId, title] of [
             ['kai_radio_mod', 'Kai Radio Mod'],
             ['kai_ui_mod', 'Kai UI Mod'],
@@ -234,8 +197,6 @@ return M
             throw e;
         }
 
-        // distModDir('Kai Test Lab', 'kai_radio_mod') — the RED-GREEN
-        // subject and the spec target (built dist, not the source dir).
         const itemDir = path.join(projectDir, 'dist', 'Kai Test Lab');
         expect(fs.existsSync(itemDir)).toBe(true);
         const distEntry = path.join(
@@ -255,9 +216,6 @@ return M
             'the built item must carry the RED-GREEN subject entry lua',
         ).toBe(true);
 
-        // The generated mod.info lands per branch folder (the day04/day08
-        // layout the d21-B1 pin holds), declaring the unprefixed mod id —
-        // the kai_modinfo_spec contract at the paths the build produces.
         for (const modId of ['kai_radio_mod', 'kai_ui_mod'] as const) {
             for (const branch of ['42', 'common'] as const) {
                 const branchModInfo = path.join(

@@ -285,11 +285,6 @@ describe('build command e2e', () => {
     });
 
     it('the mai ext-build flow must land generated mod.info in dist (d21-B1 ground truth)', async () => {
-        // The d21 mai journey through the product doors: ext newHere + 3x
-        // ext add on a fresh offline home, one editor-written fixture, then
-        // ext build. The ext door (studio.run) drives this same command
-        // registry; resolveFlags puts --offline on new/add only, and build
-        // runs bare (the default main target).
         const newResult = await workspace.run('new', [
             'Mai First Mod',
             'mai_first_mod',
@@ -308,8 +303,6 @@ describe('build command e2e', () => {
             );
         }
 
-        // The simulated editor write (d21 journey step 13): the entry lua
-        // lands in the first helper mod's 42/ branch (the template layout).
         workspace.write(
             path.join(
                 'mai_first_mod',
@@ -353,13 +346,6 @@ describe('build command e2e', () => {
             'the built item must carry workshop.txt (the VDF payload)',
         ).toBe(true);
 
-        // The d21-B1 ground truth, stated at the paths the build actually
-        // produces (VM evidence, d21 dossier): every roster mod's generated
-        // mod.info lands PER BRANCH FOLDER (42/ + common/ — the media-bearing
-        // targets planModOperations resolves from the source tree), each
-        // non-empty and declaring the unprefixed mod id. Template mods ship
-        // NO source mod.info, so the mod ROOT carries none in dist — the
-        // d08/day04 contract a root-path probe misreads as "empty".
         for (const modId of [
             'mai_first_mod',
             'mai_helper_one',

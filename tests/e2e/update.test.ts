@@ -82,8 +82,6 @@ describe('update command (E2E) - Mocked', () => {
             result,
             "Failed to clone template from 'https://github.com/escapepz/pzstudio-template-mod.git'",
         );
-        // d24-F4: fell-back categories were not refreshed from remote, so
-        // the summary names the fallback instead of claiming success.
         workspace.assertStderr(
             result,
             'fell back to the bundled legacy templates',
