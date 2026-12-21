@@ -60,7 +60,7 @@ stateDiagram-v2
    phase gate). A `FileSystemWatcher` is created first, based on the
    workspace folder that contains the project, and on the project folder
    itself only when no workspace folder claims it
-   (`RelativePattern(base, '**/*')`, `devsync.ts:89-96`); it observes
+   (`RelativePattern(base, '**/*')`, `devsync.ts:89-94`); it observes
    create/change/delete from then on. `session.start(['main',
    'development'])` then runs the **initial full build of both outputs**
    inside the command's progress window: a change seen while the build
