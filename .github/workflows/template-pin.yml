@@ -16,7 +16,7 @@ on:
 permissions:
     contents: write
     pull-requests: write
-    issues: write
+    issues: write # create the template-pin label when missing (labels API)
 
 concurrency:
     group: template-pin

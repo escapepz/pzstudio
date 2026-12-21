@@ -66,6 +66,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    // A refusal installed by a case is spent by then; forward to the real calls again.
     vi.mocked(fs.renameSync).mockReset();
     vi.mocked(fs.openSync).mockReset();
     vi.clearAllMocks();

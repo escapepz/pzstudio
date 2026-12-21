@@ -20,6 +20,7 @@ vi.mock('fs', async () => {
 const cleanupDirs: string[] = [];
 
 afterEach(() => {
+    // The refusal of a case is spent by then; forward to the real rename again.
     vi.mocked(fs.renameSync).mockReset();
     for (const dir of cleanupDirs) {
         fs.rmSync(dir, { recursive: true, force: true });
