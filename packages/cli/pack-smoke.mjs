@@ -38,6 +38,8 @@ function runOk(cmd, opts = {}) {
     }
 }
 
+// The project sits in the OS temp folder, never under the repository, so
+// the install cannot resolve the workspace's node_modules.
 function tmpDir(label) {
     const os = require('os');
     const base = os.tmpdir();

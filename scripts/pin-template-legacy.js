@@ -400,6 +400,7 @@ function syncSubmodules(
             continue;
         }
         if (head.status !== 0) {
+            // Never `--recursive`: the `.libraries` folder inside `.template-project` must not be pulled in.
             const init = runner([
                 'submodule',
                 'update',

@@ -50,6 +50,10 @@ export type CopyDirEntry = {
     isSymbolicLink(): boolean;
 };
 
+/**
+ * A plain copy of `dist/<Item>` carries the output marker too, so only this
+ * copy marker proves slot ownership.
+ */
 export const COPY_MARKER_FILENAME = '.pzstudio-copy.json';
 
 /**
@@ -89,7 +93,7 @@ export interface CopySlotIdentity {
 export const ERR_COPY_SLOT_HAND_MADE = 'ERR_COPY_SLOT_HAND_MADE';
 /** `ERR_*`-family code: the slot path is neither a directory nor a link. */
 export const ERR_COPY_SLOT_NOT_DIRECTORY = 'ERR_COPY_SLOT_NOT_DIRECTORY';
-/** `ERR_*`-family code: a link exists inside the slot (gate step 3). */
+/** `ERR_*`-family code: a link exists inside the slot (the recursive scan for links). */
 export const ERR_COPY_SLOT_LINK_INSIDE = 'ERR_COPY_SLOT_LINK_INSIDE';
 
 export interface MaterializeSlotInspection {

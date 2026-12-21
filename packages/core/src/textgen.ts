@@ -56,6 +56,7 @@ export function modInfoTextLines(
     const mod = config.mods[modId];
 
     if (mod) {
+        // id (MUST BE FIRST or near top for PZ)
         lines.push(`id=${prefixedId ?? modId}`);
 
         if (mod.name) lines.push(`name=${mod.name}`);

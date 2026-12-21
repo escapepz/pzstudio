@@ -100,8 +100,11 @@ export function markerPath(itemDir: string): string {
  * Assembles the marker for one built item (no I/O): item title and mod ids
  * come from the planner (development variant carries the ` - dev_branch`
  * title suffix and the `_dev` mod ids), projectId from the hashed project
- * root, createdAt from the clock. The only non-deterministic field is
- * `createdAt` — see the idempotency note in the module header.
+ * root, createdAt from the clock. Every field is deterministic for a given
+ * item build (schemaVersion, engine, engineVersion, projectId, itemTitle,
+ * mods) except `createdAt`, which is kept per the marker schema as the
+ * build timestamp and is the only field allowed to differ between
+ * identical rebuilds.
  */
 export async function buildOutputMarker(
     input: Omit<OutputMarkerInput, 'outputRoot'>,
