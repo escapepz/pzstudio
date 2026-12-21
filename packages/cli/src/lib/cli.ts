@@ -1,7 +1,4 @@
-/* eslint-disable @typescript-eslint/ban-ts-comment */
-// @ts-ignore - necessary because we can't reliably predict if typescript will resolve this outside src without structural errors in some configs
 import { version } from '../../package.json';
-/* eslint-enable @typescript-eslint/ban-ts-comment */
 import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import './commands/add';
