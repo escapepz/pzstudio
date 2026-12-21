@@ -54,7 +54,7 @@ stateDiagram-v2
    the window stays up until the initial build settles, UX-06). **No
    success message**: the status-bar item flipping to its spinner is the
    started feedback (UX-15 behavior change).
-2. **Start** (`devsync.ts:96-143`): guarded by `active || starting`
+2. **Start** (`devsync.ts:65-174`): guarded by `active || starting`
    (re-entrant starts are silently ignored — the controller's own guard,
    kept in place as the second line of defense behind the command's
    phase gate). A `FileSystemWatcher` is created first, based on the
@@ -66,12 +66,12 @@ stateDiagram-v2
    inside the command's progress window: a change seen while the build
    runs is applied right after it, and the two ready lines print only once
    the session is wired.
-3. **Event feed** (`devsync.ts:167-215`): every event is appended to
+3. **Event feed** (`devsync.ts:226-279`): every event is appended to
    `pending` as a `FileDelta`; a single timer flushes after
    **`WATCH_DEBOUNCE_MS` = 300 ms** (value re-exported from
    `packages/cli/src/lib/watch-shared.ts:12`; new events during a flush
    restart the debounce — bursts coalesce into one pass).
-4. **Apply** (`devsync.ts:217-272`): `session.apply(batch)` never throws; the
+4. **Apply** (`devsync.ts:281-321`): `session.apply(batch)` never throws; the
    session serializes, coalesces and classifies deltas (core
    `classifyDelta`, `packages/core/src/buildsession.ts:129-219`):
    file edits → incremental per-mod write; `mod.info`, `.pzstudioignore` or

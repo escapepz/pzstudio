@@ -5,24 +5,24 @@
 > ("fix watch", "fix ext race"), `DevSyncController.start()` has a watcher
 > BEFORE the first build, not after it. The `FileSystemWatcher` and the
 > filter state (`projectDir`, `filterRoot`, `watcher`) are published first
-> (`util/devsync.ts:99`, `:123-125`), the session after the build (`:133`,
-> `:149`). Consequences for this document's contracts:
+> (`util/devsync.ts:97`, `:121-123`), the session after the build (`:131`,
+> `:147`). Consequences for this document's contracts:
 > - Events seen during the build are filtered by the pre-start root and
->   HELD in `pending` without a timer (`:262-267`); `start()` arms the
->   flush once the session is published (`:166-168`). No apply runs during
+>   HELD in `pending` without a timer (`:260-265`); `start()` arms the
+>   flush once the session is published (`:164-166`). No apply runs during
 >   the initial build, so F6's invariant (§14.1) holds; its host
 >   convention — the extension subscribing after `await session.start()` —
 >   does not.
 > - A start failure after config resolution (template resolution, source
 >   snapshots, the build itself) now occurs with the watcher live and the
 >   filter state published; the controller's catch stops the half-start
->   (`:171`), so the end state is the one §7 describes: no watcher, no
+>   (`:169`), so the end state is the one §7 describes: no watcher, no
 >   filter state, no session.
 > - Gate B.9 (§10.B: the resolver throws, no watcher is created) is
 >   unchanged and still pinned (`extUtilDevSync.test.ts:1286-1308`).
 > - A `stop()` that lands during the start is honored where the start next
->   resumes, after the ignore-rules read (the build is skipped, `:128`) or
->   after the build (the session is stopped, `:134`), and nothing is
+>   resumes, after the ignore-rules read (the build is skipped, `:126`) or
+>   after the build (the session is stopped, `:132`), and nothing is
 >   published after it. The manager queues a stop during `starting`, so
 >   these two guards serve a direct `controller.stop()`.
 > The Option B reader decision, the §6.3 filtering policy and the
@@ -260,18 +260,18 @@ input (§1.1) — the CLI lives with that mismatch by construction.
 ### 1.3 How the extension feeds events today
 
 ```text
-DevSyncController.start(projectDir)          util/devsync.ts:65-176 (2026-12-20)
+DevSyncController.start(projectDir)          util/devsync.ts:65-174 (2026-12-20)
   session = studio.createDevSync(projectDir)           devsync.ts:71
   filterRoot = studio.resolveOutDir(projectDir)        devsync.ts:72
-  watcher = createFileSystemWatcher(RelativePattern(   devsync.ts:89-108
+  watcher = createFileSystemWatcher(RelativePattern(   devsync.ts:89-106
                 <workspace folder>, '**/*'))            — no path exclusion
   onDidCreate/Change/Delete → schedule(type, fsPath)   — before the build
-  projectDir, filterRoot, watcher published            devsync.ts:123-125
-  await session.start(['main', 'development'])         devsync.ts:133
-  session published; events seen meanwhile are held    devsync.ts:149-168
+  projectDir, filterRoot, watcher published            devsync.ts:121-123
+  await session.start(['main', 'development'])         devsync.ts:131
+  session published; events seen meanwhile are held    devsync.ts:147-166
                 in `pending` until here, then flushed
-schedule(): pending.push; debounce flush               devsync.ts:236-281
-flush(): session.apply(batch)                          devsync.ts:283-323
+schedule(): pending.push; debounce flush               devsync.ts:234-279
+flush(): session.apply(batch)                          devsync.ts:281-321
 ```
 
 **No filtering of any kind** — that was the feed when this contract was
@@ -826,8 +826,8 @@ exposes the outdir actually used.
   The contract would need to expose an `undefined`-until-started getter
   (a partial function) — worse than B's total function.
 - **Available before watcher subscription?** No — the controller creates
-  its watcher before `await session.start(...)` (`devsync.ts:99` against
-  `:133`, amended 2026-12-20), so a value that exists only once `start()`
+  its watcher before `await session.start(...)` (`devsync.ts:97` against
+  `:131`, amended 2026-12-20), so a value that exists only once `start()`
   resolved arrives after the subscription; the controller filters from the
   attach on with the fresh `resolveOutDir` read instead.
 - **Does it change during `apply()`?** Yes — and that is C's one real
@@ -2008,7 +2008,7 @@ Engine (`packages/core/src/buildsession.ts` unless noted):
   before any event delivery (`commands/watch.ts:134`, then subscribe at
   `174`); the extension subscribes before the build but filters what it
   sees and holds it in `pending` without a timer until the session is
-  published (`util/devsync.ts:262-267`) — a host convention, not an engine
+  published (`util/devsync.ts:260-265`) — a host convention, not an engine
   guarantee.
 - **F7 — a full-rebuild delta truncates its own batch's remainder**
   (`return result` at 472). Disk-safe: `planBuild` deletes and recreates
