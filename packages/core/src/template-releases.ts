@@ -3,7 +3,7 @@ import type { TemplateCategory } from './project';
 
 /** Release tag of each bundled template. Kept equal to the .template-legacy pins by the pin script. */
 export const TEMPLATE_RELEASES: Record<TemplateCategory, string> = {
-    project: '42.22.0-20261109-1902',
+    project: '42.23.0-20261221-0842',
     mod: '42.21.0',
     workshop: '42.0',
     language: '42.13.1',

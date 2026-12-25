@@ -172,6 +172,7 @@ tool-only releases. Game compatibility is declared separately in
 - **`rename` moves the mod folder instead of copying it** — `.git`, `.github`, `.gitmodules`, `.gitkeep` and ignored files survive a rename, a mod containing a junction can be renamed, and a locked folder makes the command stop before anything changes.
 - **An unreadable `~/.pzstudio/config.json` is never overwritten** — `outdir` and `usage on|off` refuse with exit 1 and leave the file untouched (fix it or delete it to start from the defaults); every config write goes through a temp file, and a command that falls back to defaults after a read or validation error says so once.
 - **Template defaults follow the pinned template releases** — the online project, mod, workshop and language templates of a fresh install now resolve to the same releases as the bundled offline copies; an existing `~/.pzstudio/config.json` keeps the refs it already records.
+- **Bundled project template `42.23.0-20261221-0842`** — a fresh project's `$schema` URL points at a branch that exists (the previous template pointed at `42.20.0`, which was removed).
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 
