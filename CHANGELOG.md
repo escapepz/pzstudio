@@ -30,6 +30,13 @@ tool-only releases. Game compatibility is declared separately in
   between was synced only by the next one. The change is API-wide:
   `BuildSession.start()` no longer logs that line, so a host of
   `studio.createDevSync()` from `@pzstudio/cli/api` must print it itself.
+- **A failed first template download removes its leftovers** — the partial
+  directory a failed download created is removed, so the next run downloads
+  again instead of reusing a broken cache; a directory that existed before
+  the call is left alone. One known case stays open: on Windows a
+  `git clone` killed by its 120 s timeout keeps running in the background
+  and the directory cannot be removed until it exits (see the 0.42220.1
+  release note).
 
 ## [CLI 0.42220.1 / Extension 0.42220.1] - 2026-11-21
 

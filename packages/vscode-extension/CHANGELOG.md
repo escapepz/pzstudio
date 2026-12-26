@@ -14,6 +14,7 @@ All notable changes to the **PZ Studio** VSCode extension will be documented in 
 ### Fixed
 
 - **Development Sync keeps a save made as the initial build returns**: the file watcher now goes live before the first build and a change that lands while it runs is applied right after it, so `Watching for changes...` and `Development sync: watching ...` print only once the session is fully wired — the generic line printed before the watcher existed, the second before the session was published, and a save made in between was lost until the next one.
+- **The `pzstudio: clean` task asks for confirmation**: the same `pzstudio.confirmBeforeRun` prompt as the palette command, before it stops Development Sync and deletes the build output — cancel runs nothing and leaves the sync alone; the build targets are unchanged.
 
 ## [0.42220.1] - 2026-11-21
 
