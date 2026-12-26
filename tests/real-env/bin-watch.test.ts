@@ -8,12 +8,6 @@ import {
     waitForCondition,
 } from '../helpers/real-env';
 
-/**
- * Real-environment smoke tests for `pzstudio watch`. Outside a project the
- * command must fail cleanly; inside a project the spawned binary must run
- * the Development Sync Engine's initial full build for real — including the
- * lazily-required native @parcel/watcher binding — before being killed.
- */
 describe('real env: watch command', () => {
     const PROJECT_TITLE = 'Real Env Watch';
     const MOD_ID = 'watch_mod';
@@ -61,9 +55,6 @@ describe('real env: watch command', () => {
             path.join('workshop', 'description.txt'),
             'Real env watch description',
         );
-        // Hermetic template cache: without it the workshop template
-        // resolution inside the watch session's initial build would
-        // attempt a real git clone in a fresh home.
         seedWorkshopTemplateCache(workspace.home);
 
         const spawned = spawnPz(['watch'], {
@@ -115,7 +106,107 @@ describe('real env: watch command', () => {
             );
         } finally {
             const exit = await spawned.stop();
-            // Killed on purpose; the point is that it was alive and working.
+            expect(exit.code === null || exit.code === 130).toBe(true);
+        }
+    }, 90000);
+
+    it('a clean from another terminal is healed by the next save', async () => {
+        workspace.write(
+            'project.json',
+            JSON.stringify({
+                workshop: {
+                    title: PROJECT_TITLE,
+                    visibility: 'public',
+                    tags: ['Build 42'],
+                },
+                mods: {
+                    [MOD_ID]: {
+                        name: 'Watch Mod',
+                        description: 'Watched by the real binary.',
+                    },
+                },
+                excludes: [],
+                schemaVersion: 2,
+            }),
+        );
+        workspace.write(
+            path.join(MOD_ID, '42', 'media', 'lua', 'shared', 'main.lua'),
+            '-- real env watch\n',
+        );
+        workspace.write(
+            path.join('workshop', 'description.txt'),
+            'Real env watch description',
+        );
+        seedWorkshopTemplateCache(workspace.home);
+
+        const itemDir = workspace.path(path.join('dist', PROJECT_TITLE));
+        const sourceLua = workspace.path(
+            path.join(MOD_ID, '42', 'media', 'lua', 'shared', 'main.lua'),
+        );
+
+        const spawned = spawnPz(['watch'], {
+            cwd: workspace.dir,
+            home: workspace.home,
+        });
+        try {
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('Watching for changes'),
+                30000,
+                'the watcher-ready line on stderr',
+            );
+            expect(fs.existsSync(path.join(itemDir, 'workshop.txt'))).toBe(
+                true,
+            );
+
+            // The ready line follows the watcher attach: one save is enough.
+            fs.writeFileSync(sourceLua, '-- real env watch 1\n', 'utf8');
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('file(s) synced'),
+                30000,
+                'the first incremental sync on stderr',
+            );
+
+            fs.rmSync(itemDir, { recursive: true, force: true });
+            expect(fs.existsSync(itemDir)).toBe(false);
+
+            fs.writeFileSync(
+                sourceLua,
+                '-- real env watch after the clean\n',
+                'utf8',
+            );
+            await spawned.waitFor(
+                ({ stderr }) => stderr.includes('full rebuild'),
+                30000,
+                'the full-rebuild summary after the clean on stderr',
+            );
+            await waitForCondition(
+                () => fs.existsSync(path.join(itemDir, 'workshop.txt')),
+                30000,
+                'the rebuilt workshop output',
+            );
+
+            const stderr = spawned.getStderr();
+            expect(stderr).toContain(
+                ' is gone — running a full rebuild before applying the change.',
+            );
+            expect(
+                fs.readFileSync(
+                    path.join(
+                        itemDir,
+                        'Contents',
+                        'mods',
+                        MOD_ID,
+                        '42',
+                        'media',
+                        'lua',
+                        'shared',
+                        'main.lua',
+                    ),
+                    'utf8',
+                ),
+            ).toContain('real env watch after the clean');
+        } finally {
+            const exit = await spawned.stop();
             expect(exit.code === null || exit.code === 130).toBe(true);
         }
     }, 90000);
@@ -182,7 +273,8 @@ describe.skipIf(process.platform === 'win32')(
             // artifacts still appear would kill the child with Node's
             // default SIGINT death (exit code null) instead of the
             // graceful 130 path. The ready line prints after the full
-            // build; a short beat covers the subscribe() hop.
+            // build and the watcher attach; a short beat covers the
+            // remaining start-up steps before the handler is in place.
             await spawned.waitFor(
                 ({ stderr }) => stderr.includes('Watching for changes'),
                 30000,

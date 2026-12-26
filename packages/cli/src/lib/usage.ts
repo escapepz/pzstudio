@@ -1,7 +1,4 @@
-/* eslint-disable @typescript-eslint/ban-ts-comment */
-// @ts-ignore - necessary because we can't reliably predict if typescript will resolve this outside src without structural errors in some configs
 import { version } from '../../package.json';
-/* eslint-enable @typescript-eslint/ban-ts-comment */
 import { createHash, randomBytes } from 'node:crypto';
 import {
     appendFileSync,
@@ -29,13 +26,13 @@ export const USAGE_OP_MATERIALIZE_TOGGLE = 'materialize.toggle';
 export interface UsageEvent {
     v: 1;
     ts: string;
-    sid: string; // 32 hex chars, per process
-    pid_hash: string | null; // 8 hex chars, or null when no project key/salt
-    seq: number; // monotonic per process, starts at 1
+    sid: string;
+    pid_hash: string | null;
+    seq: number;
     host: UsageHost;
     ver: string;
-    os: string; // `${process.platform}-${process.arch}`
-    node: string; // process.version without leading 'v'
+    os: string;
+    node: string;
     type: 'op.end';
     op: string;
     dur_ms: number;
@@ -91,8 +88,8 @@ export class UsageRecorder {
 
     constructor(options?: {
         maxSessionEvents?: number;
-        retentionDays?: number; // default RETENTION_DAYS (test seam)
-        maxDirBytes?: number; // default MAX_DIR_BYTES (test seam)
+        retentionDays?: number;
+        maxDirBytes?: number;
     }) {
         this.maxSessionEvents = options?.maxSessionEvents ?? MAX_SESSION_EVENTS;
         this.retentionDays = options?.retentionDays ?? RETENTION_DAYS;

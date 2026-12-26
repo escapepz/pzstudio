@@ -81,7 +81,7 @@ describe('outdir command e2e', () => {
         );
     });
 
-    it('should recover from a malformed config.json', async () => {
+    it('refuses to overwrite a malformed config.json', async () => {
         const outDir = path.join(workspace.dir, 'out');
         fs.mkdirSync(outDir, { recursive: true });
 
@@ -94,10 +94,33 @@ describe('outdir command e2e', () => {
         fs.writeFileSync(configPath, '{ malformed json ]');
 
         const result = await workspace.run('outdir', [outDir]);
-        workspace.assertSuccess(result);
+        workspace.assertFailure(result, 1);
+        workspace.assertStderr(result, 'config.json');
+        workspace.assertStderr(result, 'the existing file is not valid');
+        expect(
+            result.stderr.filter((line) =>
+                line.includes('Continuing with in-memory defaults'),
+            ),
+        ).toHaveLength(1);
 
-        const newConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        expect(newConfig.outdir).toBe(outDir);
+        expect(fs.readFileSync(configPath, 'utf8')).toBe('{ malformed json ]');
+    });
+
+    it('usage off refuses to overwrite a malformed config.json', async () => {
+        const configPath = path.join(
+            workspace.fakeHome,
+            '.pzstudio',
+            'config.json',
+        );
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.writeFileSync(configPath, '{ malformed json ]');
+
+        const result = await workspace.run('usage', ['off']);
+        workspace.assertFailure(result, 1);
+        workspace.assertStderr(result, 'config.json');
+        workspace.assertStderr(result, 'the existing file is not valid');
+
+        expect(fs.readFileSync(configPath, 'utf8')).toBe('{ malformed json ]');
     });
 });
 

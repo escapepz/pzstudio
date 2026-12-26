@@ -1,5 +1,34 @@
 # 13 — Authoritative DevSync Outdir Contract (Q3)
 
+> **Amended 2026-12-20 (watch-before-build amendment).** The startup order
+> below is SUPERSEDED on one point: since the owner-ordered fix of that day
+> ("fix watch", "fix ext race"), `DevSyncController.start()` has a watcher
+> BEFORE the first build, not after it. The `FileSystemWatcher` and the
+> filter state (`projectDir`, `filterRoot`, `watcher`) are published first
+> (`util/devsync.ts:97`, `:121-123`), the session after the build (`:131`,
+> `:147`). Consequences for this document's contracts:
+> - Events seen during the build are filtered by the pre-start root and
+>   HELD in `pending` without a timer (`:260-265`); `start()` arms the
+>   flush once the session is published (`:164-166`). No apply runs during
+>   the initial build, so F6's invariant (§14.1) holds; its host
+>   convention — the extension subscribing after `await session.start()` —
+>   does not.
+> - A start failure after config resolution (template resolution, source
+>   snapshots, the build itself) now occurs with the watcher live and the
+>   filter state published; the controller's catch stops the half-start
+>   (`:169`), so the end state is the one §7 describes: no watcher, no
+>   filter state, no session.
+> - Gate B.9 (§10.B: the resolver throws, no watcher is created) is
+>   unchanged and still pinned (`extUtilDevSync.test.ts:1286-1308`).
+> - A `stop()` that lands during the start is honored where the start next
+>   resumes, after the ignore-rules read (the build is skipped, `:126`) or
+>   after the build (the session is stopped, `:132`), and nothing is
+>   published after it. The manager queues a stop during `starting`, so
+>   these two guards serve a direct `controller.stop()`.
+> The Option B reader decision, the §6.3 filtering policy and the
+> containment guarantees of §2/§3 are unchanged; only the order of §6.2's
+> startup moved, and the passages that prescribed it are reworded below.
+
 > **Amended 2026-11-12 (dist-always amendment).** The outdir-as-write-root
 > premise below is SUPERSEDED: the engine's write root is now the canonical
 > `<projectRoot>/dist` on every path (anchored in `gatherPlanInput` — the
@@ -231,23 +260,29 @@ input (§1.1) — the CLI lives with that mismatch by construction.
 ### 1.3 How the extension feeds events today
 
 ```text
-DevSyncController.start(projectDir)                    util/devsync.ts:47-74
-  session = studio.createDevSync(projectDir)           devsync.ts:53
-  await session.start(['main', 'development'])         devsync.ts:54
-  watcher = createFileSystemWatcher(RelativePattern(   devsync.ts:56-58
-                projectDir, '**/*'))                    — no path exclusion
-  onDidCreate/Change/Delete → schedule(type, fsPath)   devsync.ts:59-61
-schedule(): pending.push; debounce flush               devsync.ts:95-107
-flush(): session.apply(batch)                          devsync.ts:109-125
+DevSyncController.start(projectDir)          util/devsync.ts:65-174 (2026-12-20)
+  session = studio.createDevSync(projectDir)           devsync.ts:71
+  filterRoot = studio.resolveOutDir(projectDir)        devsync.ts:72
+  watcher = createFileSystemWatcher(RelativePattern(   devsync.ts:89-106
+                <workspace folder>, '**/*'))            — no path exclusion
+  onDidCreate/Change/Delete → schedule(type, fsPath)   — before the build
+  projectDir, filterRoot, watcher published            devsync.ts:121-123
+  await session.start(['main', 'development'])         devsync.ts:131
+  session published; events seen meanwhile are held    devsync.ts:147-166
+                in `pending` until here, then flushed
+schedule(): pending.push; debounce flush               devsync.ts:234-279
+flush(): session.apply(batch)                          devsync.ts:281-321
 ```
 
-**No filtering of any kind** — every event under the project (including
-`Output/...`, `.git/...` writes) becomes a `FileDelta` fed to
-`session.apply`. Core classification absorbs most of it
+**No filtering of any kind** — that was the feed when this contract was
+written: every event under the project (including `Output/...`, `.git/...`
+writes) became a `FileDelta` fed to `session.apply`. The controller now
+filters by the pre-start root (§6.3). Core classification absorbs most of it
 (`classifyDelta`, `buildsession.ts:129-223`: dot entries, non-mod folders,
-excluded mods) — but it has **no outdir rule**, so output written *inside a
-mod folder* feeds the engine its own writes (UX-09's loop case), and
-otherwise every output event costs a full apply pass.
+excluded mods) — but it has **no outdir rule**, so without that filter
+output written *inside a mod folder* feeds the engine its own writes
+(UX-09's loop case), and otherwise every output event costs a full apply
+pass.
 
 ---
 
@@ -790,10 +825,11 @@ exposes the outdir actually used.
   during `start()` (`buildsession.ts:365`), *not* at `createDevSync` time.
   The contract would need to expose an `undefined`-until-started getter
   (a partial function) — worse than B's total function.
-- **Available before watcher subscription?** Yes in practice — the
-  controller subscribes after `await session.start(...)`
-  (`devsync.ts:54-58`) — but only via the wrapper shape, and only by
-  ordering convention, not by type.
+- **Available before watcher subscription?** No — the controller creates
+  its watcher before `await session.start(...)` (`devsync.ts:97` against
+  `:131`, amended 2026-12-20), so a value that exists only once `start()`
+  resolved arrives after the subscription; the controller filters from the
+  attach on with the fresh `resolveOutDir` read instead.
 - **Does it change during `apply()`?** Yes — and that is C's one real
   advantage: a getter recording the *last resolved* plan input tracks the
   engine's actual write root across mid-session moves (§4), strictly better
@@ -984,6 +1020,20 @@ export class DevSyncController implements vscode.Disposable {
             // reads are NOT an atomic snapshot; see "Two reads, not a
             // snapshot" below.
             let filterRoot = this.studio.resolveOutDir(projectDir);
+
+            const watcher = vscode.workspace.createFileSystemWatcher(/* …unchanged… */);
+            watcher.onDidCreate((uri) => this.schedule('create', uri.fsPath));
+            watcher.onDidChange((uri) => this.schedule('change', uri.fsPath));
+            watcher.onDidDelete((uri) => this.schedule('delete', uri.fsPath));
+
+            // Publish the watcher and the filter state BEFORE the first
+            // build (amended 2026-12-20): an event seen from here on is
+            // filtered by the pre-start root and held in `pending` until
+            // the session is published — no apply runs during the build.
+            this.projectDir = projectDir;
+            this.filterRoot = filterRoot;
+            this.watcher = watcher;
+
             await session.start(['main', 'development']);
             // §6.3.3 post-start correction: the session's first plan input
             // resolved inside start(); re-read now and adopt whatever the
@@ -992,17 +1042,10 @@ export class DevSyncController implements vscode.Disposable {
             try {
                 filterRoot = this.studio.resolveOutDir(projectDir);
             } catch { /* retain the pre-start root */ }
-
-            const watcher = vscode.workspace.createFileSystemWatcher(/* …unchanged… */);
-            watcher.onDidCreate((uri) => this.schedule('create', uri.fsPath));
-            watcher.onDidChange((uri) => this.schedule('change', uri.fsPath));
-            watcher.onDidDelete((uri) => this.schedule('delete', uri.fsPath));
-
-            // Publish the filter state only once the session is live, so no
-            // event can ever be filtered by a root without a session.
-            this.projectDir = projectDir;
             this.filterRoot = filterRoot;
-            this.watcher = watcher;
+
+            // The session is published last; the held batch, if any, is
+            // released here.
             this.session = session;
         } catch (e) { /* unchanged: warn, stop half-start, rethrow */ }
         finally { this.starting = false; }
@@ -1015,7 +1058,7 @@ export class DevSyncController implements vscode.Disposable {
     }
 
     private schedule(type: FileDelta['type'], path: string): void {
-        if (!this.session) return;
+        if (!this.projectDir) return;
         // §6.3 policy, schedule-time half: a project.json event is the
         // only in-band signal that GUARANTEES a full re-baseline attempt
         // is imminent ('full-rebuild' is classified before any mod lookup,
@@ -1038,14 +1081,16 @@ export class DevSyncController implements vscode.Disposable {
         }
         // Fail OPEN: an unknown filtering root must never discard arbitrary
         // source changes. Unreachable in practice (the root is published
-        // before the watcher exists and cleared after it is disposed), but
-        // the safe direction is forward-not-drop.
+        // together with the watcher, in one synchronous step, and cleared
+        // when it is disposed), but the safe direction is forward-not-drop.
         if (this.filterRoot && this.projectDir &&
             isWatchPathIgnored(this.projectDir, this.filterRoot, path)) {
             return;
         }
         this.pending.push({ type, path });
-        // … debounce unchanged …
+        // … debounce unchanged …, except that an event seen before the
+        // session is published waits in `pending` without a timer; start()
+        // arms the flush once the session is published.
     }
 
     private async flush(): Promise<void> {
@@ -1070,20 +1115,28 @@ export class DevSyncController implements vscode.Disposable {
 }
 ```
 
-Startup ordering (normative for the implementation):
+Startup ordering (normative for the implementation; amended 2026-12-20):
 
 ```text
 createDevSync(projectDir)
   → resolveOutDir(projectDir)          (sync; may throw → abort before the
+                                        watcher exists and before the
                                         initial build; the UX-06 catch path
                                         handles the failure unchanged)
+  → create the watcher, subscribe      (events arrive from here on)
+  → publish (projectDir, filterRoot, watcher)
+  → read the root ignore rules
   → await session.start(...)           (the session's first plan input
                                         resolves here, with the same
-                                        provider/state the read just saw)
+                                        provider/state the read just saw; an
+                                        event seen meanwhile is filtered by
+                                        the pre-start root and HELD, no
+                                        timer, no apply)
   → resolveOutDir(projectDir) again    (§6.3.3 post-start correction —
                                         adopt what the race window changed;
                                         retain on throw)
-  → create watcher, publish (projectDir, filterRoot), subscribe
+  → publish the session                (the held batch, if any, is armed
+                                        here; the ready lines print here)
 ```
 
 #### Two reads, not a snapshot (normative)
@@ -1157,10 +1210,13 @@ converse ("the session cannot fail where `resolveOutDir` succeeded") does
 **not** hold: the plan input can additionally fail at template resolution
 or source-snapshot gathering (`devsync.ts:80-88`), failure modes
 `resolveOutDir` does not perform. The ordering above still guarantees that
-*every* such failure aborts before the watcher exists — no filter state
-without a session, in either direction. There is exactly one extra
-provider call per session start (a pure read) — the same double-read the
-CLI watch has always had (`watch.ts:40` + plan input).
+no filter state survives without a session, in either direction: a
+resolver failure aborts before the watcher exists, and a plan-input or
+build failure — which since the 2026-12-20 amendment occurs with the
+watcher live and the filter state published — is cleaned up by the
+controller's catch. There is exactly one extra provider call per session
+start (a pure read) — the same double-read the CLI watch has always had
+(`watch.ts:40` + plan input).
 
 ### 6.3 Filtering policy: refresh-triggered re-resolution (second revision)
 
@@ -1319,7 +1375,7 @@ approving the reader without the policy leaves the §3.2 loss open.
 | :--- | :--- | :--- |
 | No `project.json` at/above `projectDir` | `resolveOutDir` throws the structured `CliError` (`helper.ts:303-308`); the controller aborts before the initial build; UX-06's catch surfaces one notification; nothing is started | Fail-closed **alignment at the config-resolution step**: the session's own plan input runs the same resolver on the same inputs and throws the same error — a filtering root can never exist without a session (§6.2 "Two reads, not a snapshot") |
 | Invalid `project.json` (bad JSON / validation failure) | Throws (`helper.ts:469-498`) — same as the session's config-resolution step | Same alignment; doctor remains the surface that *reports* broken configs |
-| Session start fails *after* config resolution (template resolution / source snapshots, `devsync.ts:80-88`) | `resolveOutDir` has already succeeded; `session.start` rejects; the controller's catch stops the half-start; no watcher, no filter state | One-directional by design: the two reads share only the config-resolution step; every post-resolution failure still aborts before the filter is published |
+| Session start fails *after* config resolution (template resolution / source snapshots, `devsync.ts:80-88`) | `resolveOutDir` has already succeeded; `session.start` rejects; the watcher and the filter state went live before the build (amended 2026-12-20), and the controller's catch stops the half-start: watcher disposed, filter state cleared, no session | One-directional by design: the two reads share only the config-resolution step; every post-resolution failure still ends with no watcher and no filter state published |
 | Settings provider throws | Propagates out of `resolveOutDir` and aborts start | The provider is the host's own code (`readPzStudioHostSettings` — pure `inspect()` reads; throwing is theoretical); the session's plan input would hit the identical provider |
 | Global config unreadable (tier 4) | `readGlobalConfig` handles/migrates internally (`templateManager.ts`); behavior identical to every other tier-4 consumer | No new failure mode introduced |
 | `resolveOutDir` returns a path inside the project | Filter works as designed; doctor's `filesystem.outDirInsideProject` is the user-facing guidance | Outdir-inside-project is a known, flagged configuration (§4) |
@@ -1947,10 +2003,13 @@ Engine (`packages/core/src/buildsession.ts` unless noted):
   drains the queue (393–396); `applyCoalesced` no-ops when stopped or
   before the first assignment (449–451). `start()` is deliberately **not**
   enqueued: a delta delivered during the initial build would run
-  concurrently with it. Both in-repo hosts order start before any event
-  delivery (extension: `util/devsync.ts:112–117` subscribes after
-  `await session.start()`; CLI: `commands/watch.ts:73` then subscribe at
-  116) — a host convention, not an engine guarantee.
+  concurrently with it. Both in-repo hosts keep that from happening
+  (amended 2026-12-20; file:line of that date): the CLI orders start
+  before any event delivery (`commands/watch.ts:134`, then subscribe at
+  `174`); the extension subscribes before the build but filters what it
+  sees and holds it in `pending` without a timer until the session is
+  published (`util/devsync.ts:260-265`) — a host convention, not an engine
+  guarantee.
 - **F7 — a full-rebuild delta truncates its own batch's remainder**
   (`return result` at 472). Disk-safe: `planBuild` deletes and recreates
   the *variant folder* `resolveBuildOutputPath(config, variant)` before

@@ -184,8 +184,6 @@ describe('updateCmd — output names the cache dirs and end states (d15-F2)', ()
                 `- 'project' templates fell back to legacy at: ${legacyDir}`,
             ),
         );
-        // d24-F4: fell-back categories were not refreshed from remote, so
-        // the summary must not claim all caches refreshed successfully.
         expect(logger.info).not.toHaveBeenCalledWith(
             expect.stringContaining(
                 'All template caches refreshed successfully!',

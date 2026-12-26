@@ -301,9 +301,163 @@ describe('DevSyncController (unit, stubbed studio)', () => {
         await controller.dispose();
     });
 
-    it('start failure warns through the instance logger, stops the half-start and rethrows', async () => {
+    it('syncs a change made as the initial build returns, before the session is wired', async () => {
+        vi.useFakeTimers();
         const session = fakeSession();
-        asMock(session.start).mockRejectedValue(new Error('boom'));
+        let buildReturned!: () => void;
+        const build = new Promise<void>((resolve) => {
+            buildReturned = resolve;
+        });
+        asMock(session.start).mockImplementation(() => build);
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() => expect(session.start).toHaveBeenCalledTimes(1));
+
+        // The build returns and the save lands in that instant, delivered by
+        // whatever watcher exists right then: a real one reports nothing else.
+        buildReturned();
+        handlers.change.forEach((fn) =>
+            fn({ fsPath: '/proj/my_mod/media/lua/a.lua' }),
+        );
+        await starting;
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+
+        expect(asMock(session.apply).mock.calls.map((call) => call[0])).toEqual(
+            [[{ type: 'change', path: '/proj/my_mod/media/lua/a.lua' }]],
+        );
+        await controller.dispose();
+    });
+
+    it('prints both ready lines only once the watcher is attached and the session published', async () => {
+        const timeline: string[] = [];
+        const attach = asMock(
+            vscode.workspace.createFileSystemWatcher,
+        ).getMockImplementation()!;
+        asMock(vscode.workspace.createFileSystemWatcher).mockImplementation(
+            (...args: unknown[]) => {
+                timeline.push('watcher attached');
+                return attach(...args);
+            },
+        );
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const recorded = recordingLogger();
+        const logger = {
+            ...recorded.logger,
+            info: (message: any) => {
+                recorded.logger.info(message);
+                timeline.push(
+                    `${controller.active ? 'published' : 'unpublished'}: ${message}`,
+                );
+            },
+        };
+
+        const controller = new DevSyncController(studio, logger);
+        await controller.start('/proj');
+
+        const ready = timeline.filter((entry) =>
+            entry.includes('Watching for changes'),
+        );
+        const watching = timeline.filter((entry) =>
+            entry.includes('Development sync: watching '),
+        );
+        expect(ready).toEqual([
+            'published: Watching for changes... (main, development)',
+        ]);
+        expect(watching).toHaveLength(1);
+        expect(
+            watching[0].startsWith('published: Development sync: watching '),
+        ).toBe(true);
+        expect(timeline.indexOf('watcher attached')).toBeLessThan(
+            timeline.indexOf(ready[0]),
+        );
+        expect(timeline.indexOf(ready[0])).toBeLessThan(
+            timeline.indexOf(watching[0]),
+        );
+        await controller.dispose();
+    });
+
+    it('a stop() that lands while the initial build runs is honored: nothing is published and the session is stopped', async () => {
+        const session = fakeSession();
+        let buildReturned!: () => void;
+        const build = new Promise<void>((resolve) => {
+            buildReturned = resolve;
+        });
+        asMock(session.start).mockImplementation(() => build);
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() => expect(session.start).toHaveBeenCalledTimes(1));
+        await controller.stop();
+
+        buildReturned();
+        await starting;
+
+        expect(controller.active).toBe(false);
+        expect(session.stop).toHaveBeenCalledTimes(1);
+        expect(
+            logger.calls.filter((c) =>
+                String(c.message).includes('Watching for changes'),
+            ),
+        ).toEqual([]);
+        await controller.dispose();
+    });
+
+    it('a stop() that lands while the ignore rules are read is honored: the first build never runs', async () => {
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const logger = recordingLogger();
+        let rulesRead!: () => void;
+        const rules = new Promise<void>((resolve) => {
+            rulesRead = resolve;
+        });
+        const readRules = api.readIgnoreRulesForDir;
+        vi.spyOn(api, 'readIgnoreRulesForDir').mockImplementation(
+            async (...args: Parameters<typeof readRules>) => {
+                await rules;
+                return readRules(...args);
+            },
+        );
+
+        const controller = new DevSyncController(studio, logger.logger);
+        const starting = controller.start('/proj');
+        await vi.waitFor(() =>
+            expect(api.readIgnoreRulesForDir).toHaveBeenCalledTimes(1),
+        );
+        await controller.stop();
+        rulesRead();
+        await starting;
+
+        expect(session.start).not.toHaveBeenCalled();
+        expect(session.stop).not.toHaveBeenCalled();
+        expect(controller.active).toBe(false);
+        expect(
+            logger.calls.filter((c) =>
+                String(c.message).includes('Watching for changes'),
+            ),
+        ).toEqual([]);
+
+        // The aborted start leaves the controller free for the next one.
+        await controller.start('/proj');
+        expect(session.start).toHaveBeenCalledTimes(1);
+        expect(controller.active).toBe(true);
+        await controller.dispose();
+    });
+
+    it('start failure warns through the instance logger, stops the half-start and rethrows', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        let change: ((uri: { fsPath: string }) => void) | undefined;
+        asMock(session.start).mockImplementation(async () => {
+            // Captured while the watcher is live, before the build fails.
+            change = handlers.change[0];
+            throw new Error('boom');
+        });
         const studio = studioStub(session);
         const logger = recordingLogger();
 
@@ -313,11 +467,27 @@ describe('DevSyncController (unit, stubbed studio)', () => {
         expect(logger.calls.filter((c) => c.method === 'warn')).toEqual([
             { method: 'warn', message: 'boom' },
         ]);
+        // The watcher goes live before the build; a failed start disposes it.
         expect(
             asMock(vscode.workspace.createFileSystemWatcher),
-        ).not.toHaveBeenCalled();
+        ).toHaveBeenCalledTimes(1);
+        expect(disposers).toHaveBeenCalledTimes(1);
         expect(session.stop).not.toHaveBeenCalled();
         expect(controller.active).toBe(false);
+
+        // An event the host still delivers from the captured handler is
+        // dropped: nothing runs while the controller is stopped, and the
+        // event is not kept for the next start either.
+        expect(change).toBeDefined();
+        change!({ fsPath: '/proj/a.lua' });
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+        expect(session.apply).not.toHaveBeenCalled();
+
+        asMock(session.start).mockResolvedValue(undefined);
+        await controller.start('/proj');
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+        expect(session.apply).not.toHaveBeenCalled();
+        await controller.dispose();
     });
 
     it('never touches the published legacy doors (createDevSync, log, warn)', async () => {
@@ -1642,6 +1812,108 @@ describe('DevSyncController pre-filtering over the real engine (UX-09)', () => {
             },
         };
     }
+
+    it('announces watching exactly once, before its own watcher line', async () => {
+        seedWorkshopTemplateCache();
+        const projectDir = makeProject('Ready Line Sync');
+        const V2 = recordingLogger();
+        const studio = createPzStudio({
+            logger: V2.logger,
+            settings: () => makeLayers(path.join(makeTemp(), 'out')),
+        });
+        const controller = new DevSyncController(studio, V2.logger);
+        await controller.start(projectDir);
+
+        const messages = V2.calls.map((c) => `${c.method}:${c.message}`);
+        const READY = 'info:Watching for changes... (main, development)';
+        expect(
+            messages.filter((message) =>
+                message.includes('Watching for changes'),
+            ),
+        ).toEqual([READY]);
+        expect(messages.indexOf(READY)).toBeLessThan(
+            messages.findIndex((message) =>
+                message.includes('Development sync: watching '),
+            ),
+        );
+
+        await controller.dispose();
+    });
+
+    it('an output-root event seen during the initial build is filtered: nothing is held, armed or applied', async () => {
+        seedWorkshopTemplateCache();
+        const projectDir = makeProject('Held Output Sync');
+        const V2 = recordingLogger();
+        const studio = createPzStudio({
+            logger: V2.logger,
+            settings: () => makeLayers(path.join(makeTemp(), 'out')),
+        });
+
+        // The first build is gated, so the event lands while it runs.
+        const createSession = studio.createDevSync.bind(studio);
+        let buildReleased!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            buildReleased = resolve;
+        });
+        const start = vi.fn();
+        const createDevSyncSpy = vi
+            .spyOn(studio, 'createDevSync')
+            .mockImplementation((dir, options) => {
+                const created = createSession(dir, options);
+                const realStart = created.start.bind(created);
+                vi.spyOn(created, 'start').mockImplementation(
+                    async (variants) => {
+                        start(variants);
+                        await gate;
+                        return realStart(variants);
+                    },
+                );
+                return created;
+            });
+        const resolveSpy = vi.spyOn(studio, 'resolveOutDir');
+        const timers = vi.spyOn(globalThis, 'setTimeout');
+        const debounceTimers = () =>
+            timers.mock.calls.filter(
+                ([, delay]) => delay === WATCH_DEBOUNCE_MS,
+            );
+
+        const controller = new DevSyncController(studio, V2.logger);
+        const starting = controller.start(projectDir);
+        await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        const session = createDevSyncSpy.mock.results[0]!.value as BuildSession;
+        const apply = vi.spyOn(session, 'apply');
+        const filterRoot = resolveSpy.mock.results[0]!.value as string;
+
+        // The engine's own write under the output root, as the host reports
+        // it while the build is still running.
+        handlers.change.forEach((fn) =>
+            fn({
+                fsPath: mainOut(
+                    filterRoot,
+                    'Held Output Sync',
+                    'media',
+                    'lua',
+                    'hello.lua',
+                ),
+            }),
+        );
+
+        buildReleased();
+        await starting;
+
+        // Filtered when it was seen, so not held for the session: no debounce
+        // was armed when the start published it ...
+        expect(debounceTimers()).toEqual([]);
+        // ... and no apply and no summary line follow the start.
+        const logged = V2.calls.filter((c) => c.method === 'log').length;
+        await new Promise((resolve) =>
+            setTimeout(resolve, WATCH_DEBOUNCE_MS * 2),
+        );
+        expect(apply).not.toHaveBeenCalled();
+        expect(V2.calls.filter((c) => c.method === 'log').length).toBe(logged);
+
+        await controller.dispose();
+    });
 
     it('stable inside-mod outdir: the initial build lands there, output events never reach apply, and conflicting legacy slots stay cold', async () => {
         seedWorkshopTemplateCache();

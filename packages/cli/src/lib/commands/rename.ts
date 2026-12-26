@@ -1,25 +1,26 @@
-import { join, extname } from 'path';
+import { join } from 'path';
 import {
     existsSync,
     readdirSync,
     readFileSync,
+    renameSync,
     rmSync,
     writeFileSync,
 } from 'fs';
 import { expect } from '../expect';
 import { CliError } from '../errors';
+import { CliUsageError } from '../parser';
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
-import { BINARY_FILE_EXTENSIONS } from '@pzstudio/core';
+import { isValidModId } from '@pzstudio/core';
 import {
-    getFilesRecursively,
+    collectRewritableFiles,
     projectDir,
     readProjectConfig,
     updateExperimentalScripts,
     updateProjectConfig,
 } from '../helper';
-import { engineIo, info, log, verbose, warn } from '../logger';
-import { scaffoldProject } from '../templateManager';
+import { engineIo, info, log, warn } from '../logger';
 import { confirmDestructive } from '../interaction';
 import { hasFlag } from '../args';
 
@@ -56,6 +57,38 @@ function collectSubdirectoriesCarryingOldId(
     return paths;
 }
 
+export function rewriteModIdTokens(
+    content: string,
+    oldModId: string,
+    newModId: string,
+): string {
+    const escaped = oldModId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const token = new RegExp(`(?<![\\w\\\\/-])${escaped}(?![\\w-])`, 'g');
+    return content.replace(token, () => newModId);
+}
+
+export function rewriteModIdTokensInFile(
+    file: string,
+    oldModId: string,
+    newModId: string,
+): boolean {
+    const content = readFileSync(file, 'utf-8');
+    const rewritten = rewriteModIdTokens(content, oldModId, newModId);
+    if (rewritten === content) {
+        return false;
+    }
+
+    const tempPath = `${file}.tmp`;
+    try {
+        writeFileSync(tempPath, rewritten, { encoding: 'utf-8' });
+        renameSync(tempPath, file);
+    } catch (_e) {
+        rmSync(tempPath, { force: true });
+        writeFileSync(file, rewritten, { encoding: 'utf-8' });
+    }
+    return true;
+}
+
 function warnSubdirectoriesCarryingOldId(
     paths: string[],
     oldModId: string,
@@ -63,6 +96,41 @@ function warnSubdirectoriesCarryingOldId(
     for (const path of paths) {
         warn(
             `subdirectory '${path}' still carries the old mod id '${oldModId}'`,
+        );
+    }
+}
+
+function moveModFolder(
+    oldPath: string,
+    newPath: string,
+    oldModId: string,
+    newModId: string,
+): void {
+    try {
+        renameSync(oldPath, newPath);
+    } catch (e) {
+        const code = (e as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'EPERM' && code !== 'EBUSY') throw e;
+        throw new CliError(
+            `Cannot rename '${oldModId}' to '${newModId}': the folder is in use by another program (the game, Steam, or Explorer).`,
+            { tryHint: 'Close it and try again.' },
+        );
+    }
+}
+
+function moveModFolderBack(
+    newPath: string,
+    oldPath: string,
+    oldModId: string,
+): void {
+    try {
+        renameSync(newPath, oldPath);
+        warn(
+            `Moved the mod folder back to '${oldPath}': project.json could not be written.`,
+        );
+    } catch (_e) {
+        warn(
+            `Failed to move '${newPath}' back to '${oldPath}'; project.json still lists '${oldModId}' — move the folder back by hand.`,
         );
     }
 }
@@ -82,6 +150,28 @@ export function renameCmd(oldModId: string, newModId: string) {
         throw new CliError(`Mod '${oldModId}' does not exist!`, {
             tryHint: `Run 'pzstudio list' to see the mods of this project.`,
         });
+    }
+
+    if (!isValidModId(newModId)) {
+        throw new CliUsageError(
+            `Invalid mod id '${newModId}' for command [rename]: it must be a safe folder name (no path separators, drive colon or reserved device names).`,
+        );
+    }
+
+    if (oldModId === newModId) {
+        throw new CliError(
+            `Cannot rename '${oldModId}': the new id is the same as the old id.`,
+        );
+    }
+
+    if (oldModId.toLowerCase() === newModId.toLowerCase()) {
+        throw new CliError(
+            `Cannot rename '${oldModId}' to '${newModId}': the names differ only by letter case, which Windows and default macOS file systems treat as the same folder.`,
+            {
+                tryHint:
+                    'Rename it in two steps, for example mymod → mymod_tmp → MyMod.',
+            },
+        );
     }
 
     if (
@@ -104,7 +194,10 @@ export function renameCmd(oldModId: string, newModId: string) {
         if (folderExists) {
             log(`Would: rename folder '${oldPath}' to '${newPath}'`);
             log(
-                `Would: rewrite occurrences of '${oldModId}' in the folder's text files with '${newModId}'`,
+                `Would: rewrite occurrences of '${oldModId}' in the folder's text files with '${newModId}' (whole tokens only; path and URL segments are left alone)`,
+            );
+            log(
+                `Would: rewrite a reference to a file named '${oldModId}.<ext>' while the file keeps its name`,
             );
             for (const path of collectSubdirectoriesCarryingOldId(
                 oldPath,
@@ -128,32 +221,8 @@ export function renameCmd(oldModId: string, newModId: string) {
         `Rename mod '${oldModId}' to '${newModId}' (folder + project.json key)?`,
     );
 
-    if (folderExists) {
-        info(`- Renaming mod '${oldModId}' to '${newModId}'...`);
-        verbose(`Copying ${oldPath} to ${newPath}`);
-        scaffoldProject(oldPath, newPath, false, false);
-        verbose(`Removing old mod directory: ${oldPath}`);
-        rmSync(oldPath, { force: true, recursive: true });
-    }
-
-    getFilesRecursively(newPath).forEach((file) => {
-        if (BINARY_FILE_EXTENSIONS.has(extname(file).toLowerCase())) {
-            verbose(`Skipping binary file: ${file}`);
-            return;
-        }
-
-        const content = readFileSync(file, 'utf-8');
-        const newContent = content.replaceAll(oldModId, newModId);
-        if (content !== newContent) {
-            writeFileSync(file, newContent, { encoding: 'utf-8' });
-            log(`- Updated file ${file} with new mod id '${newModId}'`);
-        }
-    });
-
-    warnSubdirectoriesCarryingOldId(
-        collectSubdirectoriesCarryingOldId(newPath, oldModId),
-        oldModId,
-    );
+    info(`- Renaming mod '${oldModId}' to '${newModId}'...`);
+    moveModFolder(oldPath, newPath, oldModId, newModId);
 
     projectConfig.mods[newModId] = projectConfig.mods[oldModId];
     delete projectConfig.mods[oldModId];
@@ -162,7 +231,24 @@ export function renameCmd(oldModId: string, newModId: string) {
             id === oldModId ? newModId : id,
         );
     }
-    updateProjectConfig(join(projectPath, 'project.json'), projectConfig);
+    try {
+        updateProjectConfig(join(projectPath, 'project.json'), projectConfig);
+    } catch (e) {
+        moveModFolderBack(newPath, oldPath, oldModId);
+        throw e;
+    }
+
+    for (const file of collectRewritableFiles(newPath)) {
+        if (rewriteModIdTokensInFile(file, oldModId, newModId)) {
+            log(`- Updated file ${file} with new mod id '${newModId}'`);
+        }
+    }
+
+    warnSubdirectoriesCarryingOldId(
+        collectSubdirectoriesCarryingOldId(newPath, oldModId),
+        oldModId,
+    );
+
     log(`- Mod '${oldModId}' updated to '${newModId}' in project.json!`);
 
     updateExperimentalScripts('renameMod', projectPath, oldModId, newModId);

@@ -6,12 +6,13 @@ release (Steps E1–E3 below), plus the stable graduation flow (Graduate to
 stable, Graduation run). Every step is automated or documented; do not
 deviate unless the deviation is recorded here.
 
-**Publishes are owner-manual (owner rule 2026-11-08):** the owner runs
-`npm publish` (Steps 5 / Graduation run 3), `vsce publish` (E3) and
-marketplace web uploads BY HAND, with their own OTP — agents never run a
-publish step, with or without an OTP. Agents build, pack, smoke, package,
-tag, and verify with read-only registry checks, then hand the owner the
-exact commands.
+**Publishes and tags are owner-manual (owner rules 2026-11-08 and
+2026-12-26):** the owner runs `npm publish` (Steps 5 / Graduation run 7),
+`vsce publish` (E3) and marketplace web uploads BY HAND, with their own
+OTP — agents never run a publish step, with or without an OTP, and never
+create a git tag. Agents build, pack, smoke, package, and verify with
+read-only registry checks, then hand the owner the exact tag and publish
+commands.
 
 **Branch policy (owner rule 2026-11-11; two-branch topology):** every change
 starts and stays on `42.22.0-dev` — strictly linear, direct pushes allowed.
@@ -21,12 +22,15 @@ and Rebase-and-merge is disabled after it silently no-opped on a
 re-anchor-shaped PR). Per-cycle stable and `release/*` branches are
 retired; old `*-dev` lines are frozen records and must not be deleted.
 
-**Release operations (owner rule 2026-11-11):** releases are prepared ON
-the dev worktree (`../pzstudio.worktrees/42.22.0-dev` — resolve `${VERSION}`
-from its `packages/cli/package.json`). After the owner's manual test of the
-pre-release, merge the `42.22.0-dev` → `main` graduation PR, tag `main`'s
-post-merge tip with the bare version, and publish `latest` from `main@tag`
-(see Graduation run).
+**Release operations (owner rules 2026-11-11 and 2026-12-26):** releases are
+prepared ON the dev worktree (`../pzstudio.worktrees/42.22.0-dev` — resolve
+`${VERSION}` from its `packages/cli/package.json`). The order has two
+steps. (01) The owner pushes the `-dev` branch by hand, the CI goes green,
+the CLI and the extension are packed, and the owner tests locally; a fix
+goes back to the start, at most three times in the cycle (see Graduate to
+stable, step 2). (02) Merge the `42.22.0-dev` → `main` graduation PR, create
+the bare version tag on GitHub from `main`'s post-merge tip (`gh`, never a
+local git tag), and publish `latest` from `main@tag` (see Graduation run).
 
 ---
 
@@ -56,9 +60,10 @@ upload that already landed is retried as a REAL bump on the next free
 patch of the same parity (Channel parity below), the standard marketplace
 practice.
 
-Promotion to `latest` happens by dist-tagging the **verified `-next` build**
-(Step 7). Publishing the bare version is a deliberate latest-channel build,
-not part of the routine flow.
+`latest` moves only after the owner's manual test and the `42.22.0-dev` →
+`main` graduation: a normal graduation publishes the bare version with
+`--tag latest` (Graduation run). Promoting the `-next` build by dist-tag
+(Step 7) exists only for a burned bare name.
 
 Marketplace versions are immutable (no unpublish): rejected uploads burn
 nothing, and a broken upload that already landed is retried as a REAL bump
@@ -109,7 +114,20 @@ separate, deliberate step — never both in one pass:
 2. **Owner's manual test.** The owner tests the pre-release build; this
    test is the gate before every stable upload. One of its scripts is the
    bridge × `pzstudio42` coexistence check
-   ([COEXISTENCE-CHECK.md](COEXISTENCE-CHECK.md)).
+   ([COEXISTENCE-CHECK.md](COEXISTENCE-CHECK.md)). A defect found here is
+   fixed on the dev line and the cycle repeats from the push — push, green
+   CI, pack, test — at most three times per release, counted from the
+   cycle's first push to the merge (owner rule 2026-12-26); every hand-off
+   states the count and the next run continues it. Past the third loop,
+   stop: write what is left at once into a `Known issues` section of the
+   cycle's release note (`docs/releases/<version>.md`; GitHub issues are
+   the owner's to file); the owner reviews that list and picks what the
+   next pre-release fixes. That entry is a commit like any other: it takes
+   the push, the green CI and the pack once more before the merge, without
+   counting as a loop. The cap keeps a release from looping for weeks or
+   months, or over a defect an agent dug up on its own that nothing
+   needed — such a defect goes into the known issues instead of into a
+   loop.
 3. **Graduate.** Rebuild at the graduation version — the next free EVEN
    patch (Channel parity below) — and upload without the pre-release flag:
    - npm: publish the bare graduation version as a deliberate
@@ -136,32 +154,68 @@ blocks a graduation.
 
 ### Graduation run (concrete sequence)
 
-1. Commit the bump of BOTH `packages/cli/package.json` and
-   `packages/vscode-extension/package.json` to the graduation version —
-   the bump is a COMMITTED release-prep commit (the new release identity),
-   unlike the next-channel stamp (Step 0) — together with the changelog
-   entries (see CHANGELOG (every release)).
-2. CLI Steps 1–4 unchanged (no Step 0 stamp: `package.json` already
-   carries the bare version, so `build.json` and the legacy-template
-   stamps embed it). Steps 3–4 (isolated smoke, golden) still run — the
-   artifact is new. Step 8 does not apply: the tree is supposed to change.
-3. Publish the exact tgz with an explicit tag override
+The run starts after the owner's manual test of the pre-release (Graduate
+to stable, step 2): that test is what licenses Step E2's stable packaging.
+It follows the two-step order of Release operations: the push, the green
+CI, the pack and the local test come first, the merge and the tag after.
+
+1. Agent, on the dev worktree: commit the bump of BOTH
+   `packages/cli/package.json` and `packages/vscode-extension/package.json`
+   to the graduation version — the bump is a COMMITTED release-prep commit
+   (the new release identity), unlike the next-channel stamp (Step 0) —
+   together with the changelog entries (see CHANGELOG (every release)),
+   and hand off the push command.
+2. The owner pushes the dev line by hand and waits for a green CI.
+3. Agent, on the dev worktree at the pushed tip: CLI Steps 1–4 unchanged
+   (no Step 0 stamp: `package.json` already carries the bare version, so
+   `build.json` and the legacy-template stamps embed it). Steps 3–4
+   (isolated smoke, golden) still run — the artifact is new. Step 8 does
+   not apply: the tree is supposed to change. Extension: Step E1 build and
+   Step E2 package WITHOUT `--pre-release`. The hand-off records the tree
+   the artifacts were built from (`git rev-parse "HEAD^{tree}"`), the
+   artifact paths, and the exact pull request, tag and publish commands.
+4. The owner tests locally. Nothing left to fix opens step 5. A fix is
+   committed on the dev line and the run returns to step 2, at most three
+   times in the cycle, counted from the cycle's first push to the merge;
+   past the third loop, what is left goes into the known
+   issues (Graduate to stable, step 2) — that entry is a commit like any
+   other and takes steps 2 and 3 once more, without counting as a loop,
+   before step 5.
+5. The owner merges the `42.22.0-dev` → `main` PR with **Create a merge
+   commit** and pulls `main` in the hub checkout (the local `main` moves
+   only by that pull).
+6. The owner creates the bare graduation version tag on GitHub from
+   `main`'s post-merge tip — `gh release create ${VERSION} --target main`
+   (`gh` asks for the release text unless a flag such as `--notes`
+   supplies it) — never a local git tag, and only while
+   `git ls-remote --tags origin "refs/tags/${VERSION}"` prints nothing:
+   `gh` creates the tag only when none exists yet. The GitHub release is
+   marked **Latest** (the cycle's pre-release GitHub release stays marked
+   **Pre-release**). The graduation merge makes `main`'s tree the dev
+   tip's, so the tag must resolve to the tree step 3 recorded; check it
+   before step 7 and stop when it does not:
+   ```bash
+   git fetch --tags origin
+   git rev-parse "${VERSION}^{tree}"   # must print the hash step 3 recorded
+   ```
+7. The owner publishes the exact tgz with an explicit tag override
    (`publishConfig.tag` is `next`; a bare build must land on latest):
    ```bash
    npm publish "<exact-tgz>" --ignore-scripts --access public --tag latest
    ```
-4. Registry smoke: `npx -y @pzstudio/cli@latest --version` prints the bare
-   version, and `npm view "@pzstudio/cli@^<previous-bare>" version`
-   resolves to it (this finally satisfies `^`-range consumers — the
-   tradeoff noted in Step 7).
-5. Extension: Step E1 build, Step E2 package WITHOUT `--pre-release`,
-   Step E3 publish without the flag; verify the listing shows the
-   graduation version NOT flagged Pre-release.
-6. Tag `main`'s post-merge tip with the bare graduation version (after the
-   `42.22.0-dev` → `main` PR merges with Create a merge commit); the
-   GitHub release is marked **Latest** (the cycle's pre-release GitHub
-   release stays marked **Pre-release**). Optionally `npm deprecate` the
-   cycle's `-next` builds with a pointer at the graduation version.
+   A failed publish leaves the tag in place — tags are never moved or
+   deleted; the same artifacts can be published again once the cause is
+   fixed.
+8. Registry smoke (a read-only check; the agent may run it): `npx -y
+   @pzstudio/cli@latest --version` prints the bare version, and
+   `npm view "@pzstudio/cli@^<previous-bare>" version` resolves to it
+   (this finally satisfies `^`-range consumers — the tradeoff noted in
+   CLI Step 7).
+9. Extension: the owner runs Step E3 publish without the flag; the listing
+   must then show the graduation version NOT flagged Pre-release (a
+   read-only check).
+10. Optionally the owner runs `npm deprecate` on the cycle's `-next` builds
+    with a pointer at the graduation version.
 
 ## Version parameter
 
@@ -196,7 +250,9 @@ npm `files` field stays unchanged):
   `### Changed` / `### Fixed` / `### Safety` subsections as needed.
 - **`docs/releases/<bare>.md`** — for every CLI version, the per-version
   release notes (H1, summary line, `## What's changed`,
-  `## Compatibility`).
+  `## Compatibility`), plus `## Known issues` when something is left open
+  (one bullet per item: what happens and where, and the follow-up it waits
+  for).
 
 The changelog edits are part of the release-prep commit — the same commit
 as the version bump. A graduation adds its own stable entry to both
@@ -208,7 +264,7 @@ changelogs in the graduation prep commit (Graduation run).
 
 Before starting, verify:
 
-- [ ] Submodules are populated in this checkout (`git submodule update --init`) — a fresh worktree ships empty template stubs, and packing one carries an empty `dist/.template-legacy/`: the packlist check still passes (the stamp file is present) while offline `new` fails its smoke with "No valid cached or legacy template found".
+- [ ] Submodules are populated in this checkout at their pinned commits — run `node scripts/pin-template-legacy.js --sync` from the repo root (needs `git` and an installed, authenticated `gh`; see `AGENTS.md`). Do not use plain `git submodule update` — it deepens the shallow template history. A fresh worktree ships empty template stubs, and packing one carries an empty `dist/.template-legacy/`: the packlist check still passes (the stamp file is present) while offline `new` fails its smoke with "No valid cached or legacy template found".
 - [ ] `npm whoami` — you are logged into the target registry as the `@pzstudio` scope owner.
 - [ ] `@pzstudio` scope is writable (you have permission to publish).
 - [ ] Target registry is correct (`npm config get registry`).
@@ -222,8 +278,9 @@ Before starting, verify:
 ## Step 0 — Stamp the publish version (next channel)
 
 Next-channel (odd-patch) cycles only — a graduation run skips Steps 0, 5
-and 7 and publishes the committed bare version instead (see Graduation
-run).
+and 7 and publishes the committed bare version with `--tag latest` instead
+(see Graduation run). A next-channel cycle skips Step 7 too: the promote
+exists only for a burned bare name.
 
 Bump the package to `${PUB_VERSION}` BEFORE building — `build.json` and the
 bundled legacy-template stamps embed the version, so everything in the
@@ -232,6 +289,20 @@ artifact must carry the same value:
 ```bash
 cd packages/cli
 npm version "${PUB_VERSION}" --no-git-tag-version --allow-same-version
+```
+
+In PowerShell (Windows PowerShell 5.1 or 7), from the repo root:
+
+```powershell
+$VERSION = node -p "require('./packages/cli/package.json').version"   # bare logical version
+$TS = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()                    # unix seconds, as `date +%s`
+$PUB_VERSION = "$VERSION-next.$TS"
+
+Push-Location packages\cli
+npm version "$PUB_VERSION" --no-git-tag-version --allow-same-version
+Pop-Location
+
+node -p "require('./packages/cli/package.json').version"               # must print $PUB_VERSION
 ```
 
 `package.json` is now intentionally dirty; it is restored in Step 8. The
@@ -256,6 +327,8 @@ If the build fails, fix the root cause before proceeding.
 
 ## Step 2 — Pack once
 
+From `packages/cli`:
+
 ```bash
 node pack-artifact.mjs <release-dir>
 ```
@@ -274,16 +347,20 @@ If this step fails, diagnose and rebuild (back to Step 1).
 
 ## Step 3 — Isolated smoke test
 
+From `packages/cli`:
+
 ```bash
 node pack-smoke.mjs <exact-tgz>
 ```
+
+Where `<exact-tgz>` is the absolute tarball path read from the Step 2 output.
 
 This script performs all acceptance gate checks in an **isolated OS temp project** (never under the repo to avoid climbing to ancestor `node_modules`):
 
 - `npm install <exact-tgz>` into the temp project.
 - `npm ls --omit=dev` — must be clean (no unmet deps, no extraneous).
 - **Metadata:** version matches the source `package.json`; the only runtime dep is `@parcel/watcher`; no `workspace:*` references; no root `main`/`types` (embedders must use `@pzstudio/cli/api`); the packed `LICENSE` matches the repo `LICENSE.md` byte-for-byte.
-- **Bin smoke:** `pzstudio --version` and `pzstudio --help` succeed; pure invocation leaves no `~/.pzstudio`.
+- **Bin smoke:** `pzstudio --version` and `pzstudio --help` succeed; a pure invocation scaffolds `~/.pzstudio/config.json` in the isolated HOME.
 - **Library smoke:** `require("@pzstudio/cli/api")` returns the API functions; embedded `runCLI("new", ..., { flags: ["--offline"] })` creates a real project from the bundled `/api` surface, and the bin surface does the same (proving `__dirname`-relative resource resolution survives bundling on both entries).
 - **Negative smoke:** `require("@pzstudio/cli")` yields `ERR_PACKAGE_PATH_NOT_EXPORTED` — there is no supported package-root library import.
 - **Type consumer:** isolated `tsc --noEmit` with `module: NodeNext, moduleResolution: NodeNext, strict: true, skipLibCheck: false` compiles the import from `@pzstudio/cli/api` exit 0.
@@ -296,9 +373,13 @@ If any check fails, diagnose, fix, rebuild (Step 1), pack (Step 2), then re-smok
 
 ## Step 4 — Golden-path smoke (3 HOMEs)
 
+From `packages/cli`:
+
 ```bash
 node pack-golden.mjs <exact-tgz>
 ```
+
+Where `<exact-tgz>` is the same absolute tarball path read from the Step 2 output.
 
 Installs the exact tarball once and walks the user golden path in three NON-REUSED isolated HOMEs:
 
@@ -328,7 +409,9 @@ If publish succeeds, proceed to Step 6. If it fails:
 **On failure DO NOT promote / DO NOT rebuild+republish the same version.**
 Published name@version pairs are not reusable, and an unpublished version
 name stays burned forever. Fix the root cause, take a **fresh timestamp**
-(`TS="$(date +%s)"`, re-derive `${PUB_VERSION}`), then restart at Step 0:
+(`TS="$(date +%s)"`, re-derive `${PUB_VERSION}`; in PowerShell
+`$TS = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`, re-derive
+`$PUB_VERSION`), then restart at Step 0:
 stamp → build → pack → smoke → publish the new `-next` version to `next`.
 Optionally `npm deprecate` the failed version. The bare `${VERSION}` is
 never consumed by this flow, so it stays available as the release identity.
@@ -353,6 +436,12 @@ Both must succeed. If either fails, investigate (possible registry CDN lag; retr
 
 ## Step 7 — Promote `next` → `latest`
 
+**Graduation-only** — never run this during a next-channel cycle: `latest`
+moves only after the owner's manual test and the `42.22.0-dev` → `main`
+graduation, and a normal graduation publishes the bare version with
+`--tag latest` (Graduation run, step 7). This promote exists only for a
+burned bare name (below).
+
 ```bash
 npm dist-tag add @pzstudio/cli@${PUB_VERSION} latest
 ```
@@ -367,14 +456,16 @@ allowed when the bare version was deleted from npmjs (concrete case:
 or republish under the bare version just to make `latest` show a clean
 string — the promoted `-next` build is the accepted `latest`.
 
-Known tradeoff (accepted, next-channel cycles only): semver ranges like
+Known tradeoff (accepted, burned-name promote only): semver ranges like
 `^0.42210.0` never match a prerelease build; range consumers move again
 when the graduation publishes the next even-patch bare version (Graduation
-run, step 4).
+run, step 8).
 
 ## Step 8 — Restore the logical version
 
 Only AFTER Step 5 (publish) has succeeded:
+
+From the repo root:
 
 ```bash
 cd packages/cli
@@ -392,8 +483,12 @@ dirty files.
 
 ## Tagging
 
-Tag the release-prep commit when the release ships — the tag name records
-the **logical (bare) version** and reflects WHAT the release contains:
+The owner creates every tag on GitHub, never as a local git tag: the
+pre-release tag on the dev line, at the commit the pre-release was packed
+from, when the pre-release ships, and the graduation tag on `main`'s
+post-merge tip, after the graduation merge and before the graduation
+publish (Graduation run 6). The tag name records the **logical (bare)
+version** and reflects WHAT the release contains:
 
 - **Joint CLI + extension release** (the normal case): bare version —
   e.g. `0.42210.0`.
@@ -401,10 +496,15 @@ the **logical (bare) version** and reflects WHAT the release contains:
 - Extension-only release (if it ever happens): `ext-<version>` —
   e.g. `ext-0.42215.1`.
 
-Each channel landing gets its own tag: the pre-release cycle tags its odd
-bare version (GitHub release marked **Pre-release**), the graduation tags
-the even bare version (GitHub release marked **Latest**). Published tags
-are never moved or deleted.
+Each channel landing gets its own tag. A pre-release tag ends in
+`-next.<timestamp>` and carries a prefix only when one of the two is
+pre-released, because a cycle's problem may sit in the CLI alone or in the
+extension alone (owner rule 2026-12-26): `<version>-next.<timestamp>` for
+a joint pre-release (e.g. `0.42220.1-next.<ts>`),
+`cli-<version>-next.<timestamp>` for the CLI alone, and
+`ext-<version>-next.<timestamp>` for the extension alone (GitHub release
+marked **Pre-release**). The graduation tags the even bare version (GitHub
+release marked **Latest**). Published tags are never moved or deleted.
 
 ## Extension release runbook (`pzstudio42`)
 
@@ -551,9 +651,11 @@ If a promoted release is broken in production:
    once published, and an unpublished name stays burned forever.
 2. Fix the issue in the codebase (the logical `${VERSION}` in git does not
    need to move for an npm-side fix).
-3. Take a fresh timestamp and re-run Steps 0–8 with the new
+3. Take a fresh timestamp and re-run Steps 0–6 and 8 with the new
    `${PUB_VERSION}`.
-4. Re-promote (Step 7).
+4. Put the fix on `latest` through a graduation: after the owner's manual
+   test, the Graduation run publishes the bare version with `--tag latest`;
+   re-promote (Step 7) only for a burned bare name.
 5. Optionally `npm deprecate @pzstudio/cli@<broken-pub-version> "Fixed in @<new-pub-version>"`.
 
 ---
@@ -563,5 +665,5 @@ If a promoted release is broken in production:
 The full pipeline can run in CI with:
 - Node 20+ environment.
 - Registry credentials via `NPM_TOKEN` env var (for publish).
-- Repo checkout with submodules (`git clone --recurse-submodules`).
+- Repo checkout populated with `node scripts/pin-template-legacy.js --sync` (needs an authenticated `gh`; never `--recursive` — see `AGENTS.md`).
 - No workspace dependencies required at smoke-test time (the tgz is self-contained).

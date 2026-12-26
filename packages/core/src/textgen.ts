@@ -1,10 +1,3 @@
-/**
- * Pure text generation for PZ metadata files.
- *
- * This module is deliberately free of any I/O (fs/path/child_process): it
- * takes plain data in and returns strings out, so it can be unit-tested
- * without filesystem fixtures and reused by a browser extension host.
- */
 import type { IProjectConfig } from './project';
 
 export interface WorkshopTextOptions {

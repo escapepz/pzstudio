@@ -11,6 +11,12 @@ import * as vscode from 'vscode';
 import { registerBuildCommand } from '../../packages/vscode-extension/src/commands/build';
 import { registerCleanCommand } from '../../packages/vscode-extension/src/commands/clean';
 import { createCommandRunner } from '../../packages/vscode-extension/src/util/execute';
+import { DevSyncController } from '../../packages/vscode-extension/src/util/devsync';
+import {
+    DevSyncManager,
+    DevSyncStateService,
+    type DevSyncStopper,
+} from '../../packages/vscode-extension/src/util/devSyncState';
 
 const asMock = <T>(fn: unknown) => fn as unknown as import('vitest').Mock<T>;
 const UriCtor = vscode.Uri as unknown as new (parts: string[]) => vscode.Uri;
@@ -45,12 +51,16 @@ interface Harness {
     handler: (node?: unknown) => Promise<void>;
 }
 
-function setup(action: 'build' | 'clean', run?: () => Promise<void>): Harness {
+function setup(
+    action: 'build' | 'clean',
+    run?: () => Promise<void>,
+    stopper?: DevSyncStopper,
+): Harness {
     const studio = { run: vi.fn(run ?? (async () => {})) };
     const output = vscode.window.createOutputChannel('test');
     const runner = createCommandRunner(studio as never, output as never);
-    registerBuildCommand(runner);
-    registerCleanCommand(runner);
+    registerBuildCommand(runner, stopper);
+    registerCleanCommand(runner, stopper);
     const calls = asMock(vscode.commands.registerCommand).mock.calls as Array<
         [string, (node?: unknown) => Promise<void>]
     >;
@@ -59,6 +69,20 @@ function setup(action: 'build' | 'clean', run?: () => Promise<void>): Harness {
     );
     expect(entry).toBeDefined();
     return { studio, handler: entry![1] };
+}
+
+async function runningSyncFor(projectFsPath: string) {
+    const controller = {
+        start: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        dispose: vi.fn(async () => {}),
+    } as unknown as DevSyncController;
+    const manager = new DevSyncManager(controller, new DevSyncStateService());
+    await manager.start(projectFsPath);
+    const stopper: DevSyncStopper = {
+        haltProject: (fsPath) => manager.haltProject(fsPath),
+    };
+    return { manager, controller, stopper };
 }
 
 describe.each(['build', 'clean'] as const)(
@@ -240,7 +264,7 @@ describe.each(['build', 'clean'] as const)(
                 dir: new UriCtor(['one']),
             });
             await handler(undefined);
-            pick.mockResolvedValueOnce(undefined); // next invocation cancelled
+            pick.mockResolvedValueOnce(undefined);
             await handler(undefined);
 
             expect(studio.run).toHaveBeenCalledTimes(1);
@@ -265,5 +289,109 @@ describe.each(['build', 'clean'] as const)(
 
             expect(studio.run).toHaveBeenCalledTimes(1);
         });
+
+        it('stops the development sync of the same project before the run', async () => {
+            withProjects('only');
+            const order: string[] = [];
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => {
+                    order.push('halt');
+                    return true;
+                }),
+            };
+            const { handler } = setup(
+                action,
+                async () => {
+                    order.push('run');
+                },
+                stopper,
+            );
+            asMock(vscode.window.showWarningMessage).mockResolvedValue(verb);
+
+            await handler(undefined);
+
+            expect(order).toEqual(['halt', 'run']);
+            expect(asMock(stopper.haltProject)).toHaveBeenCalledWith(
+                fsPath(['only']),
+            );
+        });
+
+        it('does not stop the sync when the confirmation is cancelled', async () => {
+            withProjects('only');
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => true),
+            };
+            const { studio, handler } = setup(action, undefined, stopper);
+
+            await handler(undefined);
+
+            expect(
+                asMock(vscode.window.showWarningMessage),
+            ).toHaveBeenCalledTimes(1);
+            expect(stopper.haltProject).not.toHaveBeenCalled();
+            expect(studio.run).not.toHaveBeenCalled();
+        });
+
+        it('does not stop the sync when the project picker is cancelled', async () => {
+            withProjects('one', 'two');
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => true),
+            };
+            const { studio, handler } = setup(action, undefined, stopper);
+
+            await handler(undefined);
+
+            expect(asMock(vscode.window.showQuickPick)).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(stopper.haltProject).not.toHaveBeenCalled();
+            expect(studio.run).not.toHaveBeenCalled();
+        });
+
+        it('leaves a sync for another project running in a multi-root workspace', async () => {
+            withProjects('one', 'two');
+            const { manager, controller, stopper } = await runningSyncFor(
+                fsPath(['one']),
+            );
+            const { studio, handler } = setup(action, undefined, stopper);
+            asMock(vscode.window.showQuickPick).mockResolvedValue({
+                label: 'two',
+                dir: new UriCtor(['two']),
+            });
+            asMock(vscode.window.showWarningMessage).mockResolvedValue(verb);
+
+            await handler(undefined);
+
+            expect(studio.run).toHaveBeenCalledWith(action, [], {
+                flags: [],
+                projectDir: fsPath(['two']),
+            });
+            expect(controller.stop).not.toHaveBeenCalled();
+            expect(manager.state.phase).toBe('syncing');
+            await manager.dispose();
+        });
+
+        it.skipIf(process.platform !== 'win32')(
+            'treats a path that differs only by drive-letter case as the same project',
+            async () => {
+                (
+                    vscode.workspace as unknown as { workspaceFolders: unknown }
+                ).workspaceFolders = [folder(['C:', 'Work', 'proj'])];
+                statProjects(['/C:/Work/proj']);
+                asMock(vscode.workspace.fs.readDirectory).mockResolvedValue([]);
+                const { manager, controller, stopper } = await runningSyncFor(
+                    new UriCtor(['c:', 'work', 'proj']).fsPath,
+                );
+                const { handler } = setup(action, undefined, stopper);
+                asMock(vscode.window.showWarningMessage).mockResolvedValue(
+                    verb,
+                );
+
+                await handler(undefined);
+
+                expect(controller.stop).toHaveBeenCalledTimes(1);
+                expect(manager.state.phase).toBe('idle');
+            },
+        );
     },
 );

@@ -9,6 +9,13 @@ All notable changes to the **PZ Studio** VSCode extension will be documented in 
 > nightly entries are archived — not carried in this codebase — at
 > [`project-zomboid-studio@42.17.0` · CHANGELOG.md](https://github.com/escapepz/project-zomboid-studio/blob/42.17.0/packages/vscode-extension/CHANGELOG.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **Development Sync keeps a save made as the initial build returns**: the file watcher now goes live before the first build and a change that lands while it runs is applied right after it, so `Watching for changes...` and `Development sync: watching ...` print only once the session is fully wired — the generic line printed before the watcher existed, the second before the session was published, and a save made in between was lost until the next one.
+- **The `pzstudio: clean` task asks for confirmation**: the same `pzstudio.confirmBeforeRun` prompt as the palette command, before it stops Development Sync and deletes the build output — cancel runs nothing and leaves the sync alone; the build targets are unchanged.
+
 ## [0.42220.1] - 2026-11-21
 
 ### Added
@@ -17,17 +24,20 @@ All notable changes to the **PZ Studio** VSCode extension will be documented in 
 - **`rename` honors `pzstudio.confirmBeforeRun`**: the same consent ladder as build/clean/delete (disabled → skip, dismissed → abort, never → persist and proceed); `--yes` still bypasses.
 - **Status-bar Development Sync indicator**: a muted `$(circle-slash) DevSync off` while off, `$(sync~spin) DevSync: <project folder>` while a run is in flight, with a per-phase tooltip; clicking it runs the `pzstudio.watch` toggle phase-gated — start only from idle, stop while syncing, queued stop while starting (honored once the initial build settles — the just-started session does not survive the request), no-op while stopping. The Project Explorer view shows a `1` badge with a per-phase tooltip while a run is in flight, and sync error notifications gain a 'Stop Sync' action next to 'Show Details', safe to click at any time (stops a syncing run, queues during start, no-ops otherwise).
 - **The PZ Project Explorer hides entries matched by ignore rules** (`.gitignore`/`.pzstudioignore`) — the same visual treatment as dot entries — with rule-read failures failing open (every child shown); a declared mod folder hidden by rules stays "seen": hidden, not reported as missing on disk.
+- **`PZ Studio: Analyze Game Log`**: runs the engine's console-log analysis on the last Project Zomboid `console.txt` session, writes the report to the **PZ Studio Game Log** output channel, and publishes every finding that names a source file as a diagnostic; findings are attributed to the mods of the first workspace folder that holds a `project.json`.
 
 ### Changed
 
 - Bundles engine `@pzstudio/cli` 0.42220.1, which lands the e2e-sweep batch fixes and the `.gitignore` rule-source upgrade — `.gitignore` is honored next to `.pzstudioignore` on every surface with real gitignore semantics (see the CLI release notes).
 - **Development Sync success popups are gone** — "Development sync started." / "Development sync stopped." no longer appear; the status-bar indicator is the run's source of truth (the start-failure toast is kept), and a start from a non-idle phase fails honestly instead of re-anchoring the in-flight run (the toggle re-checks the phase after the async project picker, so stacked invocations cannot race into a phantom run). Indicator strings ship English-only for now — the translation bundles gain them (and drop the two retired popup strings) at the next translation regen pass.
+- **Monochrome brand**: the marketplace icon and the activity-bar icon use the new PZ monogram.
 
 ### Fixed
 
 - **modinfoGenerate no longer fails with "No pzstudio project found"** — the target's project directory is injected context-aware through `generateForMod`/`generateForAll`.
 - **Development Sync delivers again**: the watcher runs a self-owned Node `fs.watch` recursive leg alongside `vscode.FileSystemWatcher`, which silently ignores trees that appear after its setup; watcher failures surface instead of stalling at zero delivery.
 - **Delete honors `pzstudio.confirmBeforeRun`** through the shared confirm helper (scope build/clean/delete), persisting the bypass like build and clean.
+- **Build, Clean and build tasks stop Development Sync first** — the sync of the same project is stopped before the command runs (the status bar shows `DevSync off`; click it to resume), so a clean can no longer leave a partial item that sync keeps reporting as successful.
 
 ## [0.42210.3] - 2026-11-09
 

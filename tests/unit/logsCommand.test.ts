@@ -331,10 +331,6 @@ describe('pzstudio logs command', () => {
     });
 
     it('9. the wren fixture: KahluaException-only continuation names the project lua and is attributed (d24-B6)', async () => {
-        // The day24 synthetic console.txt (gameless VM, roster gap #2):
-        // default <home>/Zomboid/console.txt, a project mod whose entry
-        // lua basename the KahluaException continuation names, no Lua
-        // frames, one unclassified ERROR line (exit 1 contract).
         const projectPath = join(fakeHome(), 'project');
         fs.mkdirSync(
             join(
@@ -408,8 +404,6 @@ describe('pzstudio logs command', () => {
         expect(envelope.result.status).toBe('error');
         const findingsArr = envelope.result.findings;
         expect(findingsArr.length).toBeGreaterThan(0);
-        // The day24 leg's attribution assert: a lua-syntax-error finding
-        // naming the project lua basename or the owning mod.
         const attributed = findingsArr.filter(
             (f: any) =>
                 f.category === 'lua-syntax-error' &&

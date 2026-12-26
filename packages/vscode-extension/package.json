@@ -212,8 +212,7 @@
                 "pzstudio.templates.project.ref": {
                     "type": "string",
                     "description": "%config.templates.project.ref.description%",
-                    "scope": "resource",
-                    "default": "42.21.0"
+                    "scope": "resource"
                 },
                 "pzstudio.templates.mod.url": {
                     "type": "string",
@@ -224,8 +223,7 @@
                 "pzstudio.templates.mod.ref": {
                     "type": "string",
                     "description": "%config.templates.mod.ref.description%",
-                    "scope": "resource",
-                    "default": "42.21.0"
+                    "scope": "resource"
                 },
                 "pzstudio.templates.workshop.url": {
                     "type": "string",
@@ -236,8 +234,7 @@
                 "pzstudio.templates.workshop.ref": {
                     "type": "string",
                     "description": "%config.templates.workshop.ref.description%",
-                    "scope": "resource",
-                    "default": "42.0"
+                    "scope": "resource"
                 },
                 "pzstudio.templates.language.url": {
                     "type": "string",
@@ -248,8 +245,7 @@
                 "pzstudio.templates.language.ref": {
                     "type": "string",
                     "description": "%config.templates.language.ref.description%",
-                    "scope": "resource",
-                    "default": "42.13.1"
+                    "scope": "resource"
                 },
                 "pzstudio.outdir": {
                     "type": "string",

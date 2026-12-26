@@ -13,10 +13,72 @@ tool-only releases. Game compatibility is declared separately in
 
 ## [Unreleased]
 
+### Deprecated
+
+- **Four retired exports of `@pzstudio/cli/api` are marked deprecated on their
+  declarations** — `setLogger`, `ILogger`, `setProjectDir` and
+  `setVsCodeSettings` now carry the `@deprecated` tag in the CLI sources, where
+  TypeScript reads it, and the re-exports in `api.ts` no longer quote internal
+  notes. A host passes the same values to `createPzStudio` instead: `logger`,
+  `projectDir` and `settings`.
+
+### Fixed
+
+- **`pzstudio watch` keeps the first save after its ready line** —
+  `Watching for changes...` now prints once the file watcher is attached. It
+  printed at the end of the first build, before the attach, so a save made in
+  between was synced only by the next one. The change is API-wide:
+  `BuildSession.start()` no longer logs that line, so a host of
+  `studio.createDevSync()` from `@pzstudio/cli/api` must print it itself.
+- **A failed first template download removes its leftovers** — the partial
+  directory a failed download created is removed, so the next run downloads
+  again instead of reusing a broken cache; a directory that existed before
+  the call is left alone. One known case stays open: on Windows a
+  `git clone` killed by its 120 s timeout keeps running in the background
+  and the directory cannot be removed until it exits (see the 0.42220.1
+  release note).
+
 ## [CLI 0.42220.1 / Extension 0.42220.1] - 2026-11-21
 
 ### CLI (@pzstudio/cli 0.42220.1) — notes: [`docs/releases/0.42220.1.md`](docs/releases/0.42220.1.md)
 
+- **`pzstudio logs` analyzes the game's console log** — it reads the last
+  Project Zomboid `console.txt` session (`--log <path>` picks another file),
+  attributes the findings to the mods of the open project when one is
+  discoverable, and exits 1 when the log has error-severity findings or
+  could not be read; `--debug-logs` suits a log captured with `-debug`
+  (DEBUG lines never become findings) and `--json` prints the envelope.
+- **`pzstudio workshop-vdf` writes the SteamCMD upload file** — for the
+  built main item (`--item <dir>` picks another folder) it writes a
+  schema-validated `workshop.vdf` to `dist/<Item>.workshop.vdf` by default
+  (`--out <file>` overrides) and prints the exact `steamcmd` upload
+  command; pzstudio never runs steamcmd or any third-party tool.
+- **Copy-mode deployment** — `"materialize": "copy"`, set as
+  `build.materialize` in `project.json` or as the flat `materialize` key in
+  `~/.pzstudio/config.json`, deploys each built item to the deployment root
+  as a verified, reconciled real copy instead of the default junction;
+  `build --materialize=copy` forces it for one run, `--no-materialize` skips
+  deployment for one run, and `watch` refuses copy mode.
+- **`outdir` is the deployment root** — builds always write the project's
+  canonical `dist/` output, and each built item is exposed to the game at
+  the configured `outdir` (a junction by default, a copy in copy mode);
+  `pzstudio new` writes `"outdir": "~/Zomboid/Workshop"` into fresh
+  `project.json` files, and with no `outdir` on either tier the build
+  writes `dist/` only.
+- **`watch` defaults to the outputs `build.target` selects** — with no
+  target flag, `pzstudio watch` watches the `project.json` `build.target`
+  outputs (both by default; the extension toggle still syncs both) and, when
+  `build.target` is set, its start line names it as the variant source;
+  `--production`, `--development` and `--both` still override it.
+- **Per-item output marker** — every workshop item a build produces carries
+  a `.pzstudio-output.json` marker at its root; the deployment cascade
+  adopts a `dist/` item only when the marker is present and its `projectId`
+  (a hash of the resolved project root) matches, and refuses anything else
+  as `UNOWNED_TARGET`.
+- **`doctor` warns on `.backup-*` folders inside the deployment root** —
+  each one is reported as a `workshop-link.backup-debris` warning: the game
+  scans that folder, so a backup carrying a `mod.info` registers as a
+  duplicate mod; pzstudio never deletes backups.
 - **`--json` envelopes for `build`, `migrate` and `update`**, plus
   `usage export --json` — machine-readable output for the everyday
   commands.
@@ -80,9 +142,11 @@ tool-only releases. Game compatibility is declared separately in
   (`INSPECT_FAILED` per item), and generic copy-slot reconcile failures
   report `RECONCILE_FAILED` — never the healthy `COPY_SLOT` label.
 - **Copy-mode deployment survives a case-only mod id rename** (e.g. after
-  `pzstudio rename mymod MyMod`): the slot reconcile prunes slot-only
-  entries before copying, and a fresh slot's copy marker is seeded before
-  syncing — so an aborted pass cannot poison the slot.
+  the two-step `pzstudio rename mymod mymod_tmp` followed by
+  `pzstudio rename mymod_tmp MyMod`, since a one-step case-only rename is
+  refused): the slot reconcile prunes slot-only entries before copying, and
+  a fresh slot's copy marker is seeded before syncing — so an aborted pass
+  cannot poison the slot.
 - **Migration stamps `schemaVersion` and maps legacy workshop
   visibility**: the migrated output carries the stamped version, so the
   follow-up chain — `doctor` after `migrate`, then `build` and `rename`
@@ -104,6 +168,18 @@ tool-only releases. Game compatibility is declared separately in
 - **Console-log findings attribute a `KahluaException`-only
   continuation** — a stack segment with no Lua frames — to its owning
   mod via the basename tier.
+- **`project.json` is never deleted before it is replaced** — the atomic writer renames the new file over the old one, so a crash between the two steps can no longer leave a project without its manifest.
+- **A typo in `build.modInfo` is reported instead of overwriting** — `auto`, `skip` and `auto-if-missing` are the accepted values; anything else fails validation with a message naming the field, and the build planner treats an unknown value as `auto-if-missing`.
+- **A failed `description.txt` read no longer empties the Workshop description** — development sync keeps the previous description in both outputs and reports the read error; a deleted file still clears it, as a full build does.
+- **Deleting `workshop/preview.png` removes it from the synced output** — development sync propagates a deleted or renamed preview instead of shipping the old image.
+- **Development sync rebuilds a vanished output folder** — if `dist/<Item>` was removed while sync was running (for example by `pzstudio clean` in another terminal), the next save performs a full rebuild instead of writing a partial item.
+- **Mod ids must be safe folder names** — `project.json` validation rejects ids that contain path separators, a drive colon, Windows-invalid characters or reserved device names; `rename` refuses such a new id before touching anything, and `delete` never removes a path outside the project.
+- **`add` and `new` refuse a name whose mod id is not a safe folder name** — a name such as `Nul` or `Com1` no longer creates a project that validation then rejects; the command stops with exit 2 before anything is written to the project.
+- **`rename` rewrites whole words only** — renaming `test` no longer corrupts `latest` or `testmap`; URLs and folder paths that contain the old id are left alone, and `.git`, link targets and ignored files are never rewritten.
+- **`rename` moves the mod folder instead of copying it** — `.git`, `.github`, `.gitmodules`, `.gitkeep` and ignored files survive a rename, a mod containing a junction can be renamed, and a locked folder makes the command stop before anything changes.
+- **An unreadable `~/.pzstudio/config.json` is never overwritten** — `outdir` and `usage on|off` refuse with exit 1 and leave the file untouched (fix it or delete it to start from the defaults); every config write goes through a temp file, and a command that falls back to defaults after a read or validation error says so once.
+- **Template defaults follow the pinned template releases** — the online project, mod, workshop and language templates of a fresh install now resolve to the same releases as the bundled offline copies; an existing `~/.pzstudio/config.json` keeps the refs it already records.
+- **Bundled project template `42.23.0-20261221-0842`** — a fresh project's `$schema` URL points at a branch that exists (the previous template pointed at `42.20.0`, which was removed).
 
 ### Extension (pzstudio42 0.42220.1) — changelog: [`packages/vscode-extension/CHANGELOG.md`](packages/vscode-extension/CHANGELOG.md)
 

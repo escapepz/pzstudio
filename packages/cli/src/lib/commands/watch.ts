@@ -137,25 +137,6 @@ export async function watchCmd() {
         throw e;
     }
 
-    if (materialization.action === 'materialize') {
-        const anchoredConfig = { ...projectConfig, outdir: outDir };
-        const itemNames = variants
-            .filter(
-                (variant) =>
-                    collectIncludedModIds(projectConfig, variant).length > 0,
-            )
-            .map((variant) =>
-                basename(resolveBuildOutputPath(anchoredConfig, variant)),
-            );
-        await maybeMaterializeBuiltItems(materialization, itemNames, {
-            projectRoot: projectPath,
-            backupExisting: hasFlag('backup-existing-workshop'),
-            forceLink: hasFlag('relink') || hasFlag('force-link'),
-            onSurface: (line, level) =>
-                level === 'warn' ? warn(line) : info(line),
-        });
-    }
-
     const pending: FileDelta[] = [];
     let timer: NodeJS.Timeout | undefined;
     const flush = async () => {
@@ -234,6 +215,29 @@ export async function watchCmd() {
             ),
         },
     );
+
+    // Printed after the attach, never from the session: a save made between
+    // this line and a live watcher would reach no batch.
+    info(`Watching for changes... (${variants.join(', ')})`);
+
+    if (materialization.action === 'materialize') {
+        const anchoredConfig = { ...projectConfig, outdir: outDir };
+        const itemNames = variants
+            .filter(
+                (variant) =>
+                    collectIncludedModIds(projectConfig, variant).length > 0,
+            )
+            .map((variant) =>
+                basename(resolveBuildOutputPath(anchoredConfig, variant)),
+            );
+        await maybeMaterializeBuiltItems(materialization, itemNames, {
+            projectRoot: projectPath,
+            backupExisting: hasFlag('backup-existing-workshop'),
+            forceLink: hasFlag('relink') || hasFlag('force-link'),
+            onSurface: (line, level) =>
+                level === 'warn' ? warn(line) : info(line),
+        });
+    }
 
     let stopping = false;
     let resolveStopped!: () => void;

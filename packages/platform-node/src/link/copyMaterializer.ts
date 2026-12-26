@@ -1,37 +1,3 @@
-/**
- * Copy materializer — the 'copy' mode of the materialize step (2026-11-12
- * amendment §6). While the link manager exposes `dist/<Item>` to the game
- * through a junction, 'copy' mode maintains a REAL, reconciled copy at
- * `<outdir>/<Item>`: overwrite changed files, add new ones, prune stale
- * ones — in-place reconciliation, never `rm -rf` + `cp -r`.
- *
- * Contract principle (the copy counterpart of the link manager's
- * unlink-only invariant): mutations inside the slot exist ONLY behind the
- * 4-step gate —
- *   1. `lstat(W)` is a real directory (a junction is never a copy slot);
- *   2. `W/.pzstudio-copy.json` exists and matches this project's identity
- *      (a plain copy of `dist/<Item>` carries the OUTPUT marker too, so
- *      the copy marker is the only proof of slot ownership);
- *   3. a recursive scan finds zero links inside the slot (a nested link
- *      would redirect a prune outside the deployment root) — the scan IS
- *      the first tree walk, and every later walk refuses links on sight;
- *   4. any real directory lacking a matching marker is hand-made and
- *      refused (an EMPTY real dir is adopted, mirroring the link
- *      attachment table's auto-replace).
- *
- * The owner's hard rule lives here as well: when the slot currently holds
- * a pzstudio junction, `materializeCopySlot` unlinks the link BEFORE any
- * copy begins — copying through the link would write into `dist` from the
- * deployment side, violating Model B's core invariant. The unlink goes
- * through the link manager's `RealFs` seam (unlink-only at `W`).
- *
- * Like the link manager, identity probes are INJECTED (`readMarker` /
- * `readCopyMarker` / `writeCopyMarker`): platform-node carries no
- * `@pzstudio/core` dependency — the host (CLI linkStep) supplies the core
- * marker readers over its own filesystem adapter. Failures are surfaced
- * in results, never thrown past the caller — a deployment problem must
- * never flip a build's exit code.
- */
 import {
     posix as pathPosix,
     resolve as pathResolve,
@@ -85,10 +51,8 @@ export type CopyDirEntry = {
 };
 
 /**
- * The copy-marker filename this module excludes from every sync pass
- * (never copied from dist — dist never carries it — never pruned from the
- * slot; the host's writer owns it). Must stay identical to core's
- * `COPY_MARKER_FILENAME`; tests pin the two constants together.
+ * A plain copy of `dist/<Item>` carries the output marker too, so only this
+ * copy marker proves slot ownership.
  */
 export const COPY_MARKER_FILENAME = '.pzstudio-copy.json';
 
@@ -129,7 +93,7 @@ export interface CopySlotIdentity {
 export const ERR_COPY_SLOT_HAND_MADE = 'ERR_COPY_SLOT_HAND_MADE';
 /** `ERR_*`-family code: the slot path is neither a directory nor a link. */
 export const ERR_COPY_SLOT_NOT_DIRECTORY = 'ERR_COPY_SLOT_NOT_DIRECTORY';
-/** `ERR_*`-family code: a link exists inside the slot (gate step 3). */
+/** `ERR_*`-family code: a link exists inside the slot (the recursive scan for links). */
 export const ERR_COPY_SLOT_LINK_INSIDE = 'ERR_COPY_SLOT_LINK_INSIDE';
 
 export interface MaterializeSlotInspection {
@@ -160,7 +124,6 @@ export interface InspectMaterializeSlotOptions {
     copyIdentity?: CopySlotIdentity;
 }
 
-/** One-line failure description with the errno code, for `detail`. */
 function describeFailure(op: string, subject: string, error: unknown): string {
     const code =
         typeof error === 'object' && error !== null
@@ -448,10 +411,6 @@ async function syncTree(
     const distEntries = await copyFs.readdirEntries(distDir);
     const slotEntries = await copyFs.readdirEntries(slotDir);
     const distNames = new Set(distEntries.map((entry) => entry.name));
-    // Prune slot-only entries BEFORE any copy: on a case-insensitive host
-    // a case-only rename leaves the old-cased name as a slot-only twin of
-    // a dist entry — copying first would write through that twin and then
-    // prune the just-copied content along with it.
     const slotByName = new Map<string, CopyDirEntry>();
     for (const slotEntry of slotEntries) {
         if (
@@ -561,12 +520,6 @@ export async function reconcileCopySlot(
             if (errnoOf(e) === 'ENOENT') {
                 await copyFs.mkdir(W);
                 entry = await copyFs.lstat(W);
-                // Seed the marker before anything can land in the fresh
-                // slot: an aborted pass must never leave a non-empty
-                // un-marked directory — the gate would refuse it as
-                // hand-made on every later build. Only when the gate could
-                // accept the seeded slot (the same reader + identity the
-                // refuse-gate requires) is the seed written.
                 if (
                     opts.writeCopyMarker &&
                     opts.readCopyMarker &&
@@ -698,10 +651,10 @@ export type RemoveCleanResult = {
     ok: boolean;
     state:
         | 'COPY_SLOT_REPLACED'
-        | 'COPY_SLOT_DRIFT' // hand-edit / extra file / no manifest — refuse
-        | 'RECONCILE_FAILED' // fs error, race, planted link — refuse
-        | 'HAND_MADE_DIR' // marker absent/mismatched at toggle time
-        | 'NOT_DIRECTORY'; // W is neither a real dir nor anything usable
+        | 'COPY_SLOT_DRIFT'
+        | 'RECONCILE_FAILED'
+        | 'HAND_MADE_DIR'
+        | 'NOT_DIRECTORY';
     detail?: string;
 };
 

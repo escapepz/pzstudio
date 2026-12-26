@@ -422,40 +422,60 @@ flowchart TD
     B -- no --> ERR1["ERR: No pzstudio project found."]
     B -- yes --> C{"old id in<br/>project.json?"}
     C -- no --> ERR2["ERR: Mod 'old' does not exist!<br/>Try: pzstudio list ..."]
-    C -- yes --> D{"new id already in<br/>project.json OR on disk?"}
+    C -- yes --> S{"new id<br/>differs from old?"}
+    S -- "no (same id)" --> ERR5["ERR: Cannot rename 'old': the new id is the same as the old id."]
+    S -- "only by letter case" --> ERR6["ERR: Cannot rename 'old' to 'new': the names differ only by letter case ...<br/>Try: Rename it in two steps, for example mymod → mymod_tmp → MyMod."]
+    S -- yes --> D{"new id already in<br/>project.json OR on disk?"}
     D -- yes --> ERR3["ERR: A mod with id 'new' already exists!"]
     D -- no --> E{"old folder<br/>on disk?"}
-    E -- "no (and new folder also missing)" --> ERR4["ERR: Mod folder 'old' was not found on disk. ..."]
+    E -- no --> ERR4["ERR: Mod folder 'old' was not found on disk. ..."]
     E -- yes --> DR{"--dry-run?"}
-    E -- "no, config-only entry" --> DR2{"--dry-run?"}
-    DR -- yes --> DRP["Would: rename folder ...<br/>Would: rewrite occurrences in text files ...<br/>No files were changed."]
-    DR2 -- yes --> DRP2["Would: rename the project.json mods key ...<br/>No files were changed."]
-    DR -- no --> GATE
-    DR2 -- no --> GATE["confirmDestructive()<br/>(same policy as delete)"]
-    GATE -- proceed --> F["scaffold old folder → new folder<br/>then delete old"]
-    F --> G["rewrite file contents: replace old id<br/>in every text file (binary skipped)"]
-    G --> H["rename mods key, keep fields"]
+    DR -- yes --> DRP["Would: rename folder ...<br/>Would: rewrite occurrences in text files (whole tokens only, path and URL segments are left alone) ...<br/>Would: rewrite a reference to a file named 'old.<ext>' while the file keeps its name<br/>No files were changed."]
+    DR -- no --> GATE["confirmDestructive()<br/>(same policy as delete)"]
+    GATE -- proceed --> F["rename old folder → new folder<br/>(one directory rename: .git, .gitkeep and ignored files survive)"]
+    F -- "in use (EPERM / EBUSY)" --> ERR7["ERR: Cannot rename 'old' to 'new': the folder is in use by another program ...<br/>Try: Close it and try again."]
+    F --> H["rename mods key, keep fields<br/>write project.json (fails → folder moved back, error reported)"]
     H --> I{"old id in<br/>excludes?"}
     I -- yes --> J["rewrite excludes entry to new id"]
-    I -- no --> X
-    J --> X["updateExperimentalScripts(renameMod)<br/>(no-op unless opted in)"]
+    I -- no --> G
+    J --> G["rewrite file contents: whole-token occurrences of the old id<br/>in the folder's text files (path and URL segments are left alone)"]
+    G --> X["updateExperimentalScripts(renameMod)<br/>(no-op unless opted in)"]
     X --> OK["LOG: Mod 'old' updated to 'new' in project.json!"]
     DRP --> END0["exit 0 — nothing mutated"]
-    DRP2 --> END0
 
     style ERR1 fill:#c0392b,color:#fff
     style ERR2 fill:#c0392b,color:#fff
     style ERR3 fill:#c0392b,color:#fff
     style ERR4 fill:#c0392b,color:#fff
+    style ERR5 fill:#c0392b,color:#fff
+    style ERR6 fill:#c0392b,color:#fff
+    style ERR7 fill:#c0392b,color:#fff
     style OK fill:#27ae60,color:#fff
     style END0 fill:#95a5a6,color:#fff
 ```
 
-Only the **id** changes (folder + project.json key + occurrences inside files);
-the mod's `name` field is untouched, and an excluded mod stays excluded under its new id.
-Binary extensions are skipped to avoid corruption. A config-only entry (no folder on
-disk) can be renamed: only the project.json key moves
-(`packages/cli/src/lib/commands/rename.ts:60-131`).
+Only the **id** changes (folder + project.json key + whole-token occurrences inside
+files; path and URL segments are left alone); the mod's `name` field is untouched, and
+an excluded mod stays excluded under its new id. The folder is moved with one
+directory rename — nothing is copied through the scaffold filter, so `.git`,
+`.github`, `.gitmodules`, `.gitkeep`, ignored files and a junction inside the mod all
+survive. A folder in use by another program stops the command before anything
+changes (`Cannot rename 'old' to 'new': the folder is in use by another program …`,
+`Try: Close it and try again.`). `project.json` is written right after the move, before
+any file is rewritten: if it cannot be written, the folder is moved back, the error is
+reported and nothing else has changed. A file that cannot be rewritten after that
+leaves folder and `project.json` agreed on the new id (the error names the file);
+rename back, fix the file and rename again. `rename mymod mymod` is refused
+(`the new id is the same as the old id`), and so is a case-only rename such as
+`rename mymod MyMod` (`the names differ only by letter case …`): it takes two steps,
+`mymod` → `mymod_tmp` → `MyMod`. Renaming `test` rewrites
+`SandboxVars.test` and `print("test")`, but leaves `latest`, `testmap`, `my_test` and
+`media/lua/server/test/` alone; a reference to `test.png` is rewritten while the file
+keeps its name. The rewrite never enters `.git` directories or links, never touches
+files the mod's own `.gitignore` / `.pzstudioignore` match, and skips files that are
+not UTF-8 text (a NUL byte or invalid UTF-8 in the first 8 KB) to avoid corruption.
+A mod whose folder is missing on disk is refused (`Mod folder 'old' was not found on
+disk. …`): remove its entry from project.json by hand, or restore the folder first.
 The old id's built outputs (`dist/<oldModId>` + its deployment slot) are NOT
 touched — see The deploy stale window above.
 

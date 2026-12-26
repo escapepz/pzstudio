@@ -1,3 +1,4 @@
+import { isValidModId } from './defaults';
 import { PROJECT_SCHEMA_VERSION } from './schema-version';
 
 /**
@@ -5,8 +6,8 @@ import { PROJECT_SCHEMA_VERSION } from './schema-version';
  */
 export interface ValidationError {
     location: string;
-    problem: string; // What is wrong (e.g., "Must be one of: public, friendsOnly, private, unlisted")
-    impact: string; // How to fix it or why it matters (e.g., "PZ requires a valid visibility to publish to the Workshop")
+    problem: string;
+    impact: string;
 }
 
 /**
@@ -160,6 +161,14 @@ export function validateProject(config: any, context: ValidationContext): void {
         for (const modId in config.mods) {
             const mod = config.mods[modId];
             const path = formatFieldPath('mods', modId);
+            if (!isValidModId(modId)) {
+                context.addError(
+                    path,
+                    `Mod id "${modId}" is not a valid folder name`,
+                    'The id is the mod\'s folder name and a path inside the build output. Rename the folder and the "mods" key in project.json to match.',
+                );
+            }
+
             if (!guards.isObject(mod)) {
                 context.addError(
                     path,
@@ -355,15 +364,24 @@ export function validateProject(config: any, context: ValidationContext): void {
                         'Add build settings for this mod',
                     );
                 } else {
-                    if (
-                        mod.build.modInfo !== undefined &&
-                        !guards.isString(mod.build.modInfo)
-                    ) {
-                        context.addError(
-                            formatFieldPath('mods', modId, 'build.modInfo'),
-                            'Field "modInfo" must be a string (e.g., "auto", "skip", "auto-if-missing")',
-                            'Set how mod.info is handled during build',
-                        );
+                    if (mod.build.modInfo !== undefined) {
+                        const allowedModInfo = [
+                            'auto',
+                            'skip',
+                            'auto-if-missing',
+                        ];
+                        const value = mod.build.modInfo;
+                        if (!allowedModInfo.includes(value)) {
+                            const trimmedNote =
+                                guards.isString(value) && value !== value.trim()
+                                    ? ' — it differs from its trimmed form only'
+                                    : '';
+                            context.addError(
+                                formatFieldPath('mods', modId, 'build.modInfo'),
+                                `Field "modInfo" must be one of: ${allowedModInfo.join(', ')} (received "${value}")${trimmedNote}`,
+                                'Set how mod.info is handled during build, or remove the field to use the default (auto-if-missing).',
+                            );
+                        }
                     }
                     if (
                         mod.build.devOnly !== undefined &&

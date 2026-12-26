@@ -492,7 +492,7 @@ describe('copy materializer (real fs fixtures)', () => {
         );
         expect(second.ok, second.detail).toBe(true);
         expect(second.filesCopied).toBe(1);
-        expect(second.filesPruned).toBe(1); // the stale g.lua (dirs are structure)
+        expect(second.filesPruned).toBe(1);
         expect(
             await fsp.readFile(path.join(slotDir, 'Contents/keep.lua'), 'utf8'),
         ).toBe('-- keep v2');
@@ -611,7 +611,7 @@ describe('copy materializer (real fs fixtures)', () => {
         for (const entry of Object.values(manifest) as unknown[][]) {
             expect(entry).toHaveLength(2);
             expect(typeof entry[0]).toBe('number');
-            expect(typeof entry[1]).toBe('number'); // mtimeMs
+            expect(typeof entry[1]).toBe('number');
         }
     });
 

@@ -7,22 +7,6 @@ import {
     seedWorkshopTemplateCache,
 } from '../helpers/real-env';
 
-/**
- * Real-environment pin for the day23 Kai journey (d23-F1 FRICTION P1):
- * Kai's exact command sequence through the SPAWNED binary — the same
- * instrument the sweep harness used (a child-process exit code).
- *
- * The sweep recorded "add exit undefined" because the harness never ran
- * add: it gated the leg on the title-slug dir (workspace/kai_test_lab)
- * while the CLI's contract names the project dir by the MOD ID argument
- * and prints the real path on stdout. At the process level there is no
- * undefined exit path: a resolved runCLI exits 0, a thrown CliError exits
- * 1, a thrown CliUsageError exits 2 (index.ts). These pins hold Kai's
- * whole flow — new → add (his exact shape, cwd = the created dir) →
- * entry fixtures → build — plus the explicit failure shapes, on genuine
- * process exit codes. Skipped when the build was made without the
- * .template-legacy submodules (CI checks them out recursively).
- */
 describe.skipIf(!hasLegacyTemplates())(
     'real env: the day23 Kai journey (new → add → fixtures → build) on process exit codes',
     () => {
@@ -36,7 +20,6 @@ describe.skipIf(!hasLegacyTemplates())(
             await workspace.cleanup();
         });
 
-        /** Kai's module-table entry fixture (day23 kaiEntryFixture). */
         function kaiEntryFixture(modId: string, title: string): string {
             return `local M = {}
 
@@ -155,8 +138,6 @@ return M
                     ])
                 ).exitCode,
             ).toBe(0);
-            // The dir the d23 harness gated on: under the workspace root,
-            // not a project.
             fs.mkdirSync(workspace.path('kai_test_lab'), { recursive: true });
 
             const result = await workspace.run(
@@ -186,8 +167,6 @@ return M
             writeEntryFixture('kai_radio_mod', 'Kai Radio Mod');
             writeEntryFixture('kai_ui_mod', 'Kai UI Mod');
 
-            // The build resolves the workshop template from the home cache;
-            // seed it hermetically (same contract as bin-build.test.ts).
             seedWorkshopTemplateCache(workspace.home);
             const buildResult = await workspace.run(['build'], {
                 cwd: projectDir,

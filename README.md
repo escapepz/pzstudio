@@ -37,9 +37,15 @@ repository carries Build 41 (Legacy) support.
 - **Dual workshop outputs** — one build produces the main workshop output
   plus an unlisted `dev_branch` output (`_dev` mod ids) for multiplayer
   testing.
+- **Workshop upload file** — `pzstudio workshop-vdf` writes a
+  schema-validated SteamCMD `workshop.vdf` for a built item and prints the
+  exact `steamcmd` upload command.
 - **Doctor diagnostics** — Problem/Cause/Try findings across project,
   environment, filesystem, templates, mods and build target; machine
   `--json` envelopes for `list` and `doctor`.
+- **Game log analysis** — `pzstudio logs` reads the last Project Zomboid
+  `console.txt` session and attributes its findings to the mods of the open
+  project; `--json` prints the envelope.
 - **Development Sync** — `pzstudio watch` (or the extension toggle) keeps
   the workshop outputs synced as you save: files apply incrementally,
   `mod.info`/`.pzstudioignore` edits re-sync their mod, `project.json`

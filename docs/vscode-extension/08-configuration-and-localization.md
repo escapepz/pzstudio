@@ -11,13 +11,13 @@ localization layers.
 | Key | Scope | Default | Consumed by | Path to the CLI |
 | :--- | :--- | :--- | :--- | :--- |
 | `pzstudio.templates.project.url` | resource | escapepz/pzstudio-template-project.git | CLI template resolution | `setVsCodeSettings` bridge → `getResolvedTemplates` (workspace wins per category, then user, then global config) |
-| `pzstudio.templates.project.ref` | resource | `42.21.0` | same | same |
+| `pzstudio.templates.project.ref` | resource | bundled release | same | same |
 | `pzstudio.templates.mod.url` | resource | …template-mod.git | same | same |
-| `pzstudio.templates.mod.ref` | resource | `42.21.0` | same | same |
+| `pzstudio.templates.mod.ref` | resource | bundled release | same | same |
 | `pzstudio.templates.workshop.url` | resource | …template-workshop.git | same | same |
-| `pzstudio.templates.workshop.ref` | resource | `42.0` | same | same |
+| `pzstudio.templates.workshop.ref` | resource | bundled release | same | same |
 | `pzstudio.templates.language.url` | resource | …template-language.git | same | same |
-| `pzstudio.templates.language.ref` | resource | `42.13.1` | same | same |
+| `pzstudio.templates.language.ref` | resource | bundled release | same | same |
 | `pzstudio.outdir` | resource | `""` | CLI `getOutDir` | `setVsCodeSettings` bridge |
 | `pzstudio.useSymlinks` | resource | `true` | CLI scaffold (junction shared folders on `new`) | `setVsCodeSettings` bridge **and** flag `--symlinks` on `new` (`util/flags.ts:23-25`) |
 | `pzstudio.verbose` | resource | `false` | flag `--verbose` for every command | `util/flags.ts:7-9`; also makes the runner show the OutputChannel |

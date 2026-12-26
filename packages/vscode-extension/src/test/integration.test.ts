@@ -233,10 +233,10 @@ describe('PZ Studio extension (real VS Code host)', () => {
 
         const forA = readPzStudioHostSettings({ projectDir });
         assert.strictEqual(forA.workspace?.useSymlinks, false);
-        assert.strictEqual(forA.workspace?.outdir, undefined); // A sets no outdir
+        assert.strictEqual(forA.workspace?.outdir, undefined);
         const forB = readPzStudioHostSettings({ projectDir: innerProjectB });
         assert.strictEqual(forB.workspace?.outdir, outdirB);
-        assert.strictEqual(forB.workspace?.useSymlinks, true); // workspace fallback
+        assert.strictEqual(forB.workspace?.useSymlinks, true);
 
         const resourceLess = readPzStudioHostSettings({});
         assert.strictEqual(resourceLess.workspace?.useSymlinks, true);

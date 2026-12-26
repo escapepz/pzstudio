@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
+import { basename, resolve } from 'path';
 import { DevSyncController } from './devsync';
+import { t } from './l10n';
 
 export type DevSyncPhase = 'idle' | 'starting' | 'syncing' | 'stopping';
 
@@ -9,6 +11,27 @@ export interface DevSyncState {
     projectTitle?: string;
     startedAt?: number;
     lastError?: string;
+}
+
+export interface DevSyncStopper {
+    haltProject(projectFsPath: string): Promise<boolean>;
+}
+
+export function devSyncStoppedLine(projectFsPath: string): string {
+    return t(
+        "Development sync: stopped the run for '{0}' — Build and Clean run with the sync off. Click the status bar to restart it.",
+        basename(projectFsPath),
+    );
+}
+
+function isSameProjectDir(a: string, b: string): boolean {
+    const key = (fsPath: string): string => {
+        const resolvedPath = resolve(fsPath);
+        return process.platform === 'win32'
+            ? resolvedPath.toLowerCase()
+            : resolvedPath;
+    };
+    return key(a) === key(b);
 }
 
 export class DevSyncStateService implements vscode.Disposable {
@@ -60,7 +83,7 @@ export class DevSyncStateService implements vscode.Disposable {
     }
 }
 
-export class DevSyncManager implements vscode.Disposable {
+export class DevSyncManager implements vscode.Disposable, DevSyncStopper {
     private readonly controller: DevSyncController;
     private readonly service: DevSyncStateService;
     readonly onDidChange: vscode.Event<DevSyncState>;
@@ -111,6 +134,24 @@ export class DevSyncManager implements vscode.Disposable {
         this.service.resetToIdle();
     }
 
+    async halt(): Promise<void> {
+        await this.haltRun();
+    }
+
+    async haltProject(projectFsPath: string): Promise<boolean> {
+        const { phase, projectDir } = this.service.state;
+        if (phase !== 'starting' && phase !== 'syncing') {
+            return false;
+        }
+        if (
+            projectDir === undefined ||
+            !isSameProjectDir(projectDir, projectFsPath)
+        ) {
+            return false;
+        }
+        return this.haltRun();
+    }
+
     async dispose(): Promise<void> {
         if (this.service.state.phase === 'starting') {
             this.stopRequested = true;
@@ -142,5 +183,14 @@ export class DevSyncManager implements vscode.Disposable {
             return;
         }
         this.service.beginSyncing(projectTitle);
+    }
+
+    private async haltRun(): Promise<boolean> {
+        if (this.service.state.phase === 'starting') {
+            await this.startPromise?.catch(() => undefined);
+        }
+        const stopsRun = this.service.state.phase === 'syncing';
+        await this.stop();
+        return stopsRun;
     }
 }

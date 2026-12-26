@@ -603,7 +603,7 @@ describe('constants and manifest', () => {
                 }
                 if (tok === 'view') {
                     take();
-                    take(); // 'pzstudio.projectExplorer'
+                    take();
                     return true;
                 }
                 return false;

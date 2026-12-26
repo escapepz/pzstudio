@@ -286,14 +286,19 @@ describe('pzstudio.watch — gated manager toggle: startup progress and failure 
             expect.stringContaining('boom'),
         );
 
-        expect(
-            asMock(vscode.workspace.createFileSystemWatcher),
-        ).not.toHaveBeenCalled();
+        // The watcher goes live before the build; a failed start disposes it.
+        const createWatcher = asMock(vscode.workspace.createFileSystemWatcher);
+        expect(createWatcher).toHaveBeenCalledTimes(1);
+        const watcher = createWatcher.mock.results[0]!.value as {
+            dispose: import('vitest').Mock;
+        };
+        expect(watcher.dispose).toHaveBeenCalledTimes(1);
         expect(controller.active).toBe(false);
         expect(manager.state.phase).toBe('idle');
         expect(manager.state.lastError).toBe('boom');
         expect(item.text).toBe('$(circle-slash) DevSync off');
         expect(item.color).toBeDefined();
+
         await expect(manager.dispose()).resolves.toBeUndefined();
         expect(asMock(session.stop)).not.toHaveBeenCalled();
     });

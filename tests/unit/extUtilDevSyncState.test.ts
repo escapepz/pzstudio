@@ -506,4 +506,342 @@ describe('DevSyncManager (UX-15 Task 2)', () => {
         await startPromise;
         expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
     });
+
+    const settleMicrotasks = async (): Promise<void> => {
+        for (let i = 0; i < 20; i++) {
+            await Promise.resolve();
+        }
+    };
+
+    it('halt() during starting waits for the initial build to settle, then lands idle', async () => {
+        const session = fakeSession();
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        asMock(session.start).mockImplementation(() => gate);
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service, events } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        const startPromise = manager.start('/proj');
+        expect(service.state.phase).toBe('starting');
+
+        let settled = false;
+        const halting = manager.halt().then(() => {
+            settled = true;
+        });
+        await settleMicrotasks();
+        expect(settled).toBe(false);
+        expect(service.state.phase).toBe('starting');
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+
+        releaseStart();
+        await startPromise;
+        await halting;
+
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+        expect(controller.active).toBe(false);
+        expect(service.state).toEqual({ phase: 'idle' });
+        expect(events.map((state) => state.phase)).toEqual([
+            'starting',
+            'syncing',
+            'stopping',
+            'idle',
+        ]);
+    });
+
+    it('halt() while syncing drains and lands idle', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        let releaseApply!: () => void;
+        const inflight = new Promise<void>((resolve) => {
+            releaseApply = resolve;
+        });
+        asMock(session.apply).mockImplementation(() =>
+            inflight.then(() => ({
+                incremental: 1,
+                scoped: [],
+                fullRebuild: false,
+                ignored: 0,
+                errors: [] as string[],
+            })),
+        );
+        asMock(session.stop).mockImplementation(() => inflight);
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service, events } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        await manager.start('/proj');
+        handlers.change.forEach((fn) => fn({ fsPath: '/proj/a.lua' }));
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+        expect(asMock(session.apply)).toHaveBeenCalledTimes(1);
+
+        let settled = false;
+        const halting = manager.halt().then(() => {
+            settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(false);
+        expect(service.state.phase).toBe('stopping');
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+
+        handlers.change.forEach((fn) => fn({ fsPath: '/proj/b.lua' }));
+        await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS);
+        expect(asMock(session.apply)).toHaveBeenCalledTimes(1);
+
+        releaseApply();
+        await halting;
+
+        expect(controller.active).toBe(false);
+        expect(service.state).toEqual({ phase: 'idle' });
+        expect(events.map((state) => state.phase)).toEqual([
+            'starting',
+            'syncing',
+            'stopping',
+            'idle',
+        ]);
+    });
+
+    it('halt() is a no-op while idle and while stopping', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service, events } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        await manager.halt();
+        expect(service.state).toEqual({ phase: 'idle' });
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+        expect(events).toEqual([]);
+
+        await manager.start('/proj');
+        let releaseStop!: () => void;
+        const drain = new Promise<void>((resolve) => {
+            releaseStop = resolve;
+        });
+        asMock(session.stop).mockImplementation(() => drain);
+        const stopping = manager.stop();
+        expect(service.state.phase).toBe('stopping');
+
+        await manager.halt();
+        expect(service.state.phase).toBe('stopping');
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+
+        releaseStop();
+        await stopping;
+        expect(service.state).toEqual({ phase: 'idle' });
+        expect(events.map((state) => state.phase)).toEqual([
+            'starting',
+            'syncing',
+            'stopping',
+            'idle',
+        ]);
+    });
+
+    it('haltProject() halts only its own project and reports whether a run was stopped', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        await expect(manager.haltProject('/proj')).resolves.toBe(false);
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+
+        await manager.start('/proj');
+        await expect(manager.haltProject('/other')).resolves.toBe(false);
+        await expect(manager.haltProject('/proj/sub')).resolves.toBe(false);
+        await expect(manager.haltProject('/project')).resolves.toBe(false);
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+        expect(service.state.phase).toBe('syncing');
+
+        await expect(manager.haltProject('/proj/')).resolves.toBe(true);
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+        expect(service.state).toEqual({ phase: 'idle' });
+    });
+
+    it('haltProject() reports false while a stop is already in progress and starts no second stop', async () => {
+        vi.useFakeTimers();
+        const session = fakeSession();
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        await manager.start('/proj');
+        let releaseStop!: () => void;
+        const drain = new Promise<void>((resolve) => {
+            releaseStop = resolve;
+        });
+        asMock(session.stop).mockImplementation(() => drain);
+        const stopping = manager.stop();
+
+        await expect(manager.haltProject('/proj')).resolves.toBe(false);
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+        expect(service.state.phase).toBe('stopping');
+
+        releaseStop();
+        await stopping;
+        expect(service.state).toEqual({ phase: 'idle' });
+    });
+
+    it('haltProject() during starting waits for the initial build and then reports the stop', async () => {
+        const session = fakeSession();
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        asMock(session.start).mockImplementation(() => gate);
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        const startPromise = manager.start('/proj');
+        let reported: boolean | undefined;
+        const halting = manager.haltProject('/proj').then((stopped) => {
+            reported = stopped;
+        });
+        await settleMicrotasks();
+        expect(reported).toBeUndefined();
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+
+        releaseStart();
+        await startPromise;
+        await halting;
+
+        expect(reported).toBe(true);
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+        expect(service.state).toEqual({ phase: 'idle' });
+    });
+
+    const twoHaltsDuringStarting = async (
+        makeController: (
+            start: () => Promise<void>,
+        ) => [DevSyncController, import('vitest').Mock],
+    ): Promise<void> => {
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        const [controller, stop] = makeController(() => gate);
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        const startPromise = manager.start('/proj');
+        const reported = Promise.all([
+            manager.haltProject('/proj'),
+            manager.haltProject('/proj'),
+        ]);
+
+        releaseStart();
+        await startPromise;
+
+        await expect(reported).resolves.toEqual([true, false]);
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(service.state).toEqual({ phase: 'idle' });
+    };
+
+    it('two haltProject() calls during starting resolve one true and one false', async () => {
+        await twoHaltsDuringStarting((start) => {
+            const session = fakeSession();
+            asMock(session.start).mockImplementation(start);
+            const controller = new DevSyncController(
+                studioStub(session),
+                recordingLogger().logger,
+            );
+            return [controller, asMock(session.stop)];
+        });
+    });
+
+    it('two haltProject() calls during starting resolve one true and one false when stop resolves at once', async () => {
+        await twoHaltsDuringStarting((start) => {
+            const stop = vi.fn(async () => {});
+            const controller = {
+                start,
+                stop,
+                dispose: async () => {},
+            } as unknown as DevSyncController;
+            return [controller, stop];
+        });
+    });
+
+    it('haltProject() reports false when a stop is already queued during starting', async () => {
+        const session = fakeSession();
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        asMock(session.start).mockImplementation(() => gate);
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        const startPromise = manager.start('/proj');
+        await manager.stop();
+
+        const reported = manager.haltProject('/proj');
+
+        releaseStart();
+        await startPromise;
+
+        await expect(reported).resolves.toBe(false);
+        expect(asMock(session.stop)).toHaveBeenCalledTimes(1);
+        expect(service.state).toEqual({ phase: 'idle' });
+    });
+
+    it('haltProject() reports false when the awaited start fails', async () => {
+        const session = fakeSession();
+        let releaseStart!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseStart = resolve;
+        });
+        asMock(session.start).mockImplementation(() =>
+            gate.then(() => Promise.reject(new Error('boom'))),
+        );
+        const studio = studioStub(session);
+        const controller = new DevSyncController(
+            studio,
+            recordingLogger().logger,
+        );
+        const { service } = recordingService();
+        const manager = new DevSyncManager(controller, service);
+
+        const startPromise = manager.start('/proj');
+        const reported = manager.haltProject('/proj');
+
+        releaseStart();
+        await expect(startPromise).rejects.toThrow('boom');
+
+        await expect(reported).resolves.toBe(false);
+        expect(asMock(session.stop)).not.toHaveBeenCalled();
+        expect(service.state).toEqual({ phase: 'idle', lastError: 'boom' });
+    });
 });

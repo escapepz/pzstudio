@@ -413,13 +413,9 @@ if (!IS_POSIX) {
             check('watch initial full build settled', settled);
 
             if (settled && child.exitCode === null) {
-                // The watcher subscribes AFTER session.start() prints
-                // "Watching for changes...", so a probe written between the
-                // settled outputs and the subscription attach is silently
-                // absorbed (the bin-streams real-env suite caught exactly
-                // this race on fast CI runners). Wait for the ready line,
-                // then touch the probe with fresh content until a coalesced
-                // batch syncs — whichever touch lands after attach wins.
+                // The ready line prints after the watcher attach, so a probe
+                // written after it is seen; the touch loop below (touch until
+                // a batch syncs) stays because this path is POSIX-only.
                 const readyOk = await waitFor(
                     () => output.includes('Watching for changes'),
                     90000,

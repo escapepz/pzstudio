@@ -1,32 +1,3 @@
-/**
- * Stage-3 classification for assembled console.txt entries: turns the
- * `ParsedEntry[]` produced by `assembleEntries` into deduplicated findings,
- * session tables and stats.
- *
- * Per entry, in order:
- *  1. stats — `byLevel` counts every leveled entry; `DEBUG` entries are
- *     count-and-dropped per channel before anything else (the `includeDebug`
- *     option re-enables them for session handling, default off — they never
- *     become findings).
- *  2. session metadata — the first `dd-mm-yyyy hh:mm:ss` body pins
- *     `sessionStart`; a `GameThread exited.` body sets `gameExited`.
- *  3. `Mod`-channel table lines — `loading <id>` / `mod "<id>" overrides
- *     <path>` populate the session (never findings); `refusing to list <id>`
- *     becomes a first-class `mod-rejected` finding.
- *  4. WARN/ERROR/SEVERE entries run the single-line classifier table
- *     (body-prefix matches), then continuation promotion (a matched
- *     `KahluaException` promotes the block to `lua-syntax-error`; `zombie.*`
- *     frames to `engine-exception`), then the mandatory `unclassified` bucket
- *     — no ERROR/WARN/SEVERE line is ever silently dropped.
- *
- * Findings dedup by `(category, message, top frame text)`, accumulating
- * `count` and widening the `firstLine`/`lastLine` span.
- *
- * This module is browser-safe (no Node builtins, no `process`): the
- * classifier stays pure; `analyzeConsoleLog` performs I/O only through the
- * injected `ProjectFileSystem` contract from `@pzstudio/platform`.
- */
-
 import type { ProjectFileSystem } from '@pzstudio/platform';
 import {
     assembleEntries,
@@ -153,8 +124,6 @@ const MOD_LOADING = /^loading (\S+)$/;
 const MOD_OVERRIDE = /^mod "([^"]+)" overrides (.+)$/;
 const MOD_REFUSING = /^refusing to list (\S+)$/;
 
-// Dedup key separator — never occurs in log bodies, so the composite key
-// (category, message, top frame text) cannot collide across field boundaries.
 const KEY_SEP = '\u0000';
 
 /**
@@ -537,10 +506,6 @@ async function attributeFindings(
             const frames = attributionFrames(finding, entry);
             let basename = frames.find((frame) => frame.file)?.file;
             if (basename === undefined) {
-                // d24-B6: a stack-trace envelope whose only continuation is
-                // the KahluaException headline (no Lua frames, no SEVERE
-                // full path) still names a real project lua basename —
-                // feed it into the basename tier like a frame file.
                 basename = extractKahluaException(
                     entry?.continuations ?? [],
                 )?.basename;

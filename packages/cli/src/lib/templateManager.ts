@@ -44,18 +44,10 @@ import {
     removeDirRecursive,
 } from './helper';
 import { getTemplateTransport } from './transport';
+import { parseIgnoreEntries } from './ignore-rules';
+import { CliError } from './errors';
 
 export type { TemplateCategory, GlobalConfig, ITemplateConfig };
-
-function parseIgnoreEntries(content: string): string[] | null {
-    const lines = content
-        .split(/\r?\n/)
-        .map((line: string) =>
-            line.trim().replace(/\\/g, '/').replace(/\/+$/, ''),
-        )
-        .filter((line: string) => line && !line.startsWith('#'));
-    return lines.length > 0 ? lines : null;
-}
 
 export function createIgnoreFilter(
     sourceRoot: string,
@@ -366,11 +358,6 @@ function getEmbeddedTemplateDir(
     return join(globalLegacyDir, `.template-${category}`);
 }
 
-// d24-F1: a fresh offline machine falls back to the bundled legacy
-// templates once per category (project/mod/workshop/language); the old
-// per-call warn repeated the same line 4x during one `new` bootstrap.
-// The invocation lifecycle resets the flag so every invocation still
-// gets its own single honest summary.
 const OFFLINE_FALLBACK_SUMMARY =
     'Template caches unavailable offline; bootstrapped from the bundled legacy templates.';
 
@@ -384,6 +371,21 @@ function noteOfflineLegacyFallback(io?: IoScope | undefined): void {
     if (offlineFallbackSummaryEmitted) return;
     offlineFallbackSummaryEmitted = true;
     emitWarn(io, OFFLINE_FALLBACK_SUMMARY);
+}
+
+let globalConfigFallbackNoted = false;
+
+export function resetGlobalConfigFallbackNotice(): void {
+    globalConfigFallbackNoted = false;
+}
+
+function noteGlobalConfigFallback(
+    io: IoScope | undefined,
+    message: string,
+): void {
+    if (globalConfigFallbackNoted) return;
+    globalConfigFallbackNoted = true;
+    emitWarn(io, message);
 }
 
 function isCacheValid(dir: string, transport?: TemplateTransport): boolean {
@@ -409,6 +411,22 @@ export function cloneRemoteTemplate(
     return cloneRemoteTemplateWithIo(url, dest, ref, transport, undefined);
 }
 
+// A first download that dies midway (a clone killed by its timeout, an
+// extraction that runs out of disk) must not leave a partial directory
+// behind: isCacheValid would accept it on every later run.
+function removePartialDownload(dest: string, io: IoScope | undefined): void {
+    try {
+        removeDirRecursive(dest);
+    } catch (err) {
+        emitWarn(
+            io,
+            `- Could not remove the partial download at ${dest}: ` +
+                `${(err as Error).message}. Delete it manually; until then ` +
+                'it may be picked up as a template cache.',
+        );
+    }
+}
+
 export function cloneRemoteTemplateWithIo(
     url: string,
     dest: string,
@@ -416,11 +434,17 @@ export function cloneRemoteTemplateWithIo(
     transport?: TemplateTransport,
     io?: IoScope | undefined,
 ): boolean {
+    // Only what this call created is removed on failure: a destination that
+    // existed before the call is left exactly as it is.
+    const existedBefore = existsSync(dest);
     try {
         (transport ?? getTemplateTransport()).download(url, ref, dest);
         return true;
     } catch (err) {
         emitWarn(io, `- ${(err as Error).message}`);
+        if (!existedBefore) {
+            removePartialDownload(dest, io);
+        }
         return false;
     }
 }
@@ -480,11 +504,10 @@ export function readGlobalConfig(
             const context = new ValidationContext(basename(configPath));
             validateConfig(config, context);
             if (context.hasErrors()) {
-                emitWarn(
+                noteGlobalConfigFallback(
                     io,
-                    `Validation failed for global config ${basename(configPath)}:\n${context.formatErrors()}`,
+                    `Validation failed for global config ${basename(configPath)}:\n${context.formatErrors()}\nContinuing with in-memory defaults.`,
                 );
-                emitWarn(io, 'Continuing with in-memory defaults.');
                 return defaultConfig;
             }
         }
@@ -502,7 +525,11 @@ export function readGlobalConfig(
         };
 
         return mergedConfig;
-    } catch {
+    } catch (err) {
+        noteGlobalConfigFallback(
+            io,
+            `Could not read global config ${basename(configPath)}: ${err instanceof Error ? err.message : String(err)}\nContinuing with in-memory defaults.`,
+        );
         return defaultConfig;
     }
 }
@@ -548,12 +575,74 @@ export function migrateGlobalConfigIfNeeded(): void {
     } catch (_e) {}
 }
 
+const CONFIG_RENAME_RETRIES = 3;
+const CONFIG_RENAME_DELAY_MS = 25;
+
+function pause(ms: number): void {
+    const resumeAt = Date.now() + ms;
+    while (Date.now() < resumeAt) {
+        // busy-wait: writeGlobalConfig is synchronous, and no blocking
+        // sleep is allowed in every host the CLI is embedded into
+    }
+}
+
+// Windows refuses the rename while another program holds the target open,
+// usually only for a moment.
+function renameReplacing(tempPath: string, target: string): boolean {
+    for (let attempt = 0; attempt <= CONFIG_RENAME_RETRIES; attempt += 1) {
+        if (attempt > 0) pause(CONFIG_RENAME_DELAY_MS);
+        try {
+            renameSync(tempPath, target);
+            return true;
+        } catch {}
+    }
+    return false;
+}
+
+function existingConfigProblem(configPath: string): string | undefined {
+    try {
+        const existing = readFileSync(configPath, 'utf-8');
+        if (!existing.trim()) return undefined;
+        const context = new ValidationContext(basename(configPath));
+        validateConfig(JSON.parse(existing), context);
+        return context.hasErrors() ? context.formatErrors() : undefined;
+    } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+    }
+}
+
 export function writeGlobalConfig(config: GlobalConfig): void {
+    const configPath = getConfigPath();
     const configDir = getConfigDir();
     if (!existsSync(configDir)) {
         mkdirSync(configDir, { recursive: true });
     }
-    writeFileSync(getConfigPath(), JSON.stringify(config, null, 4), 'utf-8');
+    if (existsSync(configPath)) {
+        const problem = existingConfigProblem(configPath);
+        if (problem !== undefined) {
+            throw new CliError(
+                'Cannot save ~/.pzstudio/config.json: the existing file is not valid.',
+                {
+                    cause: problem,
+                    tryHint:
+                        'Fix the file, or delete it to start from the defaults.',
+                },
+            );
+        }
+    }
+
+    const content = JSON.stringify(config, null, 4);
+    const tempPath = `${configPath}.${process.pid}.tmp`;
+    try {
+        writeFileSync(tempPath, content, 'utf-8');
+        if (!renameReplacing(tempPath, configPath)) {
+            writeFileSync(configPath, content, 'utf-8');
+        }
+    } finally {
+        try {
+            rmSync(tempPath, { force: true });
+        } catch {}
+    }
 }
 
 export function validateTemplateManifest(

@@ -1,4 +1,5 @@
 import { TemplateCategory, ITemplateConfig } from './project';
+import { TEMPLATE_RELEASES } from './template-releases';
 
 /**
  * File extensions that must never be treated as text when doing
@@ -25,18 +26,18 @@ export const BINARY_FILE_EXTENSIONS = new Set([
 export const DEFAULT_TEMPLATES: Record<TemplateCategory, ITemplateConfig> = {
     project: {
         url: 'https://github.com/escapepz/pzstudio-template-project.git',
-        ref: '42.21.0',
+        ref: TEMPLATE_RELEASES.project,
     },
     mod: {
         url: 'https://github.com/escapepz/pzstudio-template-mod.git',
-        ref: '42.21.0',
+        ref: TEMPLATE_RELEASES.mod,
     },
     workshop: {
         url: 'https://github.com/escapepz/pzstudio-template-workshop.git',
-        ref: '42.0',
+        ref: TEMPLATE_RELEASES.workshop,
     },
     language: {
         url: 'https://github.com/escapepz/pzstudio-template-language.git',
-        ref: '42.13.1',
+        ref: TEMPLATE_RELEASES.language,
     },
 };

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'fs';
 import { join } from 'path';
+import { isValidModId } from '@pzstudio/core';
 import { expect } from '../expect';
 import { addHelp } from '../help';
 import { registerCommand } from '../registry';
@@ -89,6 +90,15 @@ export function addCmd(modName: string, modId?: string) {
                 tryHint:
                     'Use a name or id containing letters, digits or underscores.',
             },
+        );
+    }
+
+    if (!isValidModId(modId)) {
+        const origin = typedModId
+            ? `It was given as '${typedModId}'.`
+            : `It was derived from '${modName}'.`;
+        throw new CliUsageError(
+            `Invalid mod id '${modId}' for command [add]: it must be a safe folder name (no path separators, drive colon or reserved device names). ${origin}`,
         );
     }
 

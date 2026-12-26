@@ -1,12 +1,3 @@
-/**
- * The public project.json contract.
- *
- * Loading a project follows one pipeline — detectVersion → migrateProject →
- * validate → normalize — so host packages never re-implement legacy
- * handling. The filesystem comes in as an injected @pzstudio/platform
- * ProjectFileSystem; core does not know whether the URIs resolve to local
- * disk, a workspace VFS or anything else.
- */
 import type { ProjectFileSystem } from '@pzstudio/platform';
 import { IProjectConfig } from './project';
 import { PROJECT_SCHEMA_VERSION } from './schema-version';

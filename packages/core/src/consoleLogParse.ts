@@ -1,22 +1,3 @@
-/**
- * Stage-1 envelope peelers for Project Zomboid console.txt lines.
- *
- * Three line families are recognised, tried in order:
- *  1. the padded console envelope (`LOG  : General      f:0> ...`),
- *  2. the SEVERE family (`SEVERE: ...`, defensively `WARNING:` / `INFO:`),
- *  3. JUL header captions (`Nov 15, 2026 1:30:13 PM zombie.Lua.LuaManager
- *     RunLuaInternal]`).
- *
- * This module is pure (no I/O, no Node builtins): callers feed raw lines and
- * get a PeeledLine back. Unknown lines come back as `kind: 'other'` — nothing
- * is ever dropped; later stages own classification and continuations.
- *
- * Stage 2 lives here too: `assembleEntries` groups peeled lines into entries
- * with their tab-prefixed continuations (capped at 64 lines), and the dormant
- * continuation extractors (`extractKahluaException`, `extractFrames`)
- * classify continuation content for later classification stages.
- */
-
 export type ConsoleLogLevel =
     | 'TRACE'
     | 'NOISE'
@@ -30,19 +11,12 @@ export type ConsoleLogLevel =
 
 export interface PeeledLine {
     kind: 'envelope' | 'severe' | 'jul-header' | 'other';
-    /** envelope + severe only */
     level?: ConsoleLogLevel;
-    /** envelope only, trimmed */
     channel?: string;
-    /** f: value */
     frame?: number;
-    /** from `at <caller>` clause, or body-embedded promotion */
     caller?: string;
-    /** remainder after `> ` / after `SEVERE: ` */
     body?: string;
-    /** jul-header only */
     julClass?: string;
-    /** jul-header only */
     julMethod?: string;
     raw: string;
 }
@@ -104,7 +78,6 @@ export function peelLine(raw: string): PeeledLine {
     return { kind: 'other', raw };
 }
 
-/** One assembled log entry: an envelope/severe/jul-header line plus its continuations. */
 export interface ParsedEntry {
     kind: 'envelope' | 'severe' | 'jul-header';
     level?: ConsoleLogLevel;
@@ -112,11 +85,8 @@ export interface ParsedEntry {
     frame?: number;
     caller?: string;
     body: string;
-    /** 1-based */
     lineNo: number;
-    /** following tab-prefixed lines, verbatim (tabs kept) */
     continuations: string[];
-    /** true when truncated at the 64-line cap */
     continuationsCapped: boolean;
 }
 
@@ -129,10 +99,8 @@ export interface AssembleResult {
 export type ParsedFrame = {
     kind: 'lua' | 'lua-vm' | 'engine' | 'jvm';
     text: string;
-    /** basename */
     file?: string;
     line?: number;
-    /** Lua(Vanilla) | Lua((MOD:<display name>)) display name | B41 `| MOD:` value */
     owner?: string;
 };
 
@@ -155,13 +123,6 @@ const LUA_FRAME =
 
 const JVM_FRAME = /^\s*(?:at\s+)?(?<frame>[A-Za-z_$][\w$./]*)\((?:[^)]*)\)\s*$/;
 
-/**
- * Assembles peeled lines into entries. Envelope/severe/jul-header lines open
- * a new entry; `kind: 'other'` lines attach to the current entry as verbatim
- * continuations only when tab-prefixed (capped at 64, flagging
- * `continuationsCapped`); every other 'other' line counts as junk — nothing
- * is silently dropped.
- */
 export function assembleEntries(lines: string[]): AssembleResult {
     const entries: ParsedEntry[] = [];
     let junkCount = 0;
@@ -203,7 +164,6 @@ export function assembleEntries(lines: string[]): AssembleResult {
     return { entries, totalLines: lines.length, junkCount };
 }
 
-/** Finds the Kahlua compile-error headline in an entry's continuations, if any. */
 export function extractKahluaException(
     continuations: string[],
 ): KahluaExceptionInfo | null {
@@ -220,14 +180,6 @@ export function extractKahluaException(
     return null;
 }
 
-/**
- * Classifies continuation lines into stack frames. B42 synthetic Lua frames
- * and the B41-era Kahlua frames carry file/line (+owner); JVM-shaped frames
- * are classified by leading package: kahlua/luaj-fork → lua-vm,
- * `zombie.*` → engine, everything else → jvm. Captions (`Stack trace:`,
- * `Caused by: `, `Suppressed: `), separators and exception headlines never
- * become frames.
- */
 export function extractFrames(continuations: string[]): ParsedFrame[] {
     const frames: ParsedFrame[] = [];
     for (const cont of continuations) {

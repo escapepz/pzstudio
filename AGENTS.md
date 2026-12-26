@@ -12,11 +12,12 @@ On Windows 10:
 - **Run any pnpm command:** `powershell -ExecutionPolicy Bypass -Command "pnpm ..."`
 
 ## Publishing
-- **Never publish from an agent.** `npm publish`, `vsce publish`, and
-  marketplace web uploads are owner-manual operations — the owner runs them
-  by hand, with their own OTP/authenticator. Agents may build, pack, smoke,
-  package, tag, and verify with read-only registry checks, but must stop at
-  the artifact and hand the owner the exact publish commands.
+- **Never publish or tag from an agent.** `npm publish`, `vsce publish`,
+  marketplace web uploads and git tags are owner-manual operations — the
+  owner runs them by hand (the publishes with their own OTP/authenticator).
+  Agents may build, pack, smoke, package, and verify with read-only
+  registry checks, but must stop at the artifact and hand the owner the
+  exact tag and publish commands.
 
 ## Branching
 - **Two branches: `42.22.0-dev` and `main`.** Every change starts on the dev
@@ -28,19 +29,39 @@ On Windows 10:
   Per-cycle stable and `release/*` branches are retired; old `*-dev` lines
   are frozen records and must not be deleted.
 - **Tags:** the bare graduation version tag anchors on `main`'s post-merge
-  tip (npm `latest` + marketplace publish from `main@tag`);
-  `-next.<timestamp>` staging tags live on the dev line mid-cycle.
+  tip and is created on GitHub from `main` by the owner (`gh`), never as a
+  local git tag; npm `latest` and the marketplace release are published
+  from `main@tag`. `-next.<timestamp>` pre-release tags live on the dev
+  line, created on GitHub the same way: `<version>-next.<timestamp>` for a
+  joint pre-release, with a `cli-` or `ext-` prefix when only the CLI or
+  only the extension is pre-released.
+- **Release order (owner rule 2026-12-26):** two steps. (01) The owner
+  pushes the `-dev` branch by hand, the CI goes green, the CLI and the
+  extension are packed, and the owner tests locally; with nothing left to
+  fix, go on to (02). A fix goes back to the start of (01), at most three
+  times in the cycle, counted from the cycle's first push to the merge.
+  Past the third loop, stop fixing: write what is left at once into a
+  `Known issues` section of the cycle's release note
+  (`docs/releases/<version>.md`; GitHub issues are the owner's to file) for
+  the owner to review and pick from in the next pre-release — that entry
+  is one more pass through push, CI and pack, not a loop. The cap keeps a
+  release from looping for weeks or months, or over a defect an agent dug
+  up on its own that nothing needed — such a defect goes into the known
+  issues too.
+  (02) Merge into `main` (one PR, merge commit); the owner then creates
+  the tag on GitHub from `main` (`gh`), never with `git` as a local tag.
 - **Worktrees mirror branch names.** The main checkout stays on `main` as
   the hub; the dev worktree lives at `../pzstudio.worktrees/42.22.0-dev`.
   One-time setup — `node scripts/pin-template-legacy.js --sync` (tag-mode
-  pins resolve from the GitHub latest release, so `gh` must be installed and
-  authenticated), then `pnpm install`, then `pnpm build` (tests pin
+  pins resolve from the GitHub latest published release, so `gh` must be
+  installed and authenticated), then `pnpm install`, then `pnpm build` (tests
   `pzstudio-cli` to `packages/cli/dist`). Never `--recursive` — flat rule:
   `.libraries` inside `.template-project` must not be pulled in this repo (the
   submodules are shallow, `shallow = true` in `.gitmodules`). After
   merging a `template-pin` PR run the sync again; plain
-  `git submodule update` deepens history — do not use it. An existing
-  full-history checkout converts once:
+  `git submodule update` deepens history — do not use it. The pin script
+  also writes `packages/core/src/template-releases.ts` — never edit it by
+  hand. An existing full-history checkout converts once:
   `git submodule deinit -f .template-legacy`, delete
   `.git/modules/template-legacy*`, then run the sync once.
 

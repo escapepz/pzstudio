@@ -454,7 +454,7 @@ describe('templateManager - config and resolution', () => {
             expect(written.useSymlinks).toBe(true);
             expect(written.templates.project.url).toBe('old');
             expect(written.templates.mod).toBeDefined();
-            expect(written.outdir).toBe('backup-outdir'); // Migration stamp
+            expect(written.outdir).toBe('backup-outdir');
         });
     });
 });
@@ -597,6 +597,220 @@ describe('templateManager - cache replacement data safety (sweep d15-B5)', () =>
         );
         expect(fs.existsSync(join(cacheDir, 'junk.txt'))).toBe(false);
         expect(fs.existsSync(`${cacheDir}.replacing`)).toBe(false);
+    });
+});
+
+describe('templateManager - failed first download (audit cli S4)', () => {
+    const fakeHome = () => (globalThis as any).__PZSTUDIO_FAKE_HOME as string;
+
+    let actualFs: any;
+
+    beforeEach(async () => {
+        vi.restoreAllMocks();
+        actualFs = await vi.importActual('fs');
+        vi.mocked(fs.existsSync).mockImplementation(actualFs.existsSync as any);
+        vi.mocked(fs.readFileSync).mockImplementation(
+            actualFs.readFileSync as any,
+        );
+        vi.mocked(fs.lstatSync).mockImplementation(actualFs.lstatSync as any);
+        vi.mocked(fs.readdirSync).mockImplementation(
+            actualFs.readdirSync as any,
+        );
+        vi.mocked(fs.mkdirSync).mockImplementation(actualFs.mkdirSync as any);
+        vi.mocked(fs.writeFileSync).mockImplementation(
+            actualFs.writeFileSync as any,
+        );
+        vi.mocked(fs.rmSync).mockImplementation(actualFs.rmSync as any);
+        vi.mocked(fs.cpSync).mockImplementation(actualFs.cpSync as any);
+        vi.mocked(logger.emitWarn).mockClear();
+    });
+
+    const configDir = () => join(fakeHome(), '.pzstudio');
+    const modCacheDir = () =>
+        join(configDir(), 'templates', 'escapepz', 'pzstudio-template-mod');
+    const modUrl = 'https://github.com/escapepz/pzstudio-template-mod.git';
+    const legacyModDir = () =>
+        join(configDir(), '.template-legacy', '.template-mod');
+
+    type Download = (
+        url: string,
+        ref: string | undefined,
+        dest: string,
+    ) => void;
+
+    // Mirrors GitTransport.isCacheValid: a non-empty directory holding .git.
+    const gitLikeTransport = (download: Download): TemplateTransport => ({
+        name: 'git',
+        isCacheValid: (dir) => {
+            if (!fs.existsSync(dir)) return false;
+            try {
+                if (fs.readdirSync(dir).length === 0) return false;
+            } catch {
+                return false;
+            }
+            return fs.existsSync(join(dir, '.git'));
+        },
+        refresh: () => false,
+        download,
+    });
+
+    // A clone killed midway: .git exists, the checkout is incomplete.
+    const partialClone: Download = (_url, _ref, dest) => {
+        mkdirSync(join(dest, '.git'), { recursive: true });
+        writeFileSync(join(dest, 'partial.txt'), 'partial');
+        throw new Error('git clone failed: timed out');
+    };
+
+    const completeClone: Download = (_url, _ref, dest) => {
+        mkdirSync(join(dest, '.git'), { recursive: true });
+        writeFileSync(join(dest, 'fresh.txt'), 'new');
+    };
+
+    const plantLegacyMod = (): void => {
+        mkdirSync(legacyModDir(), { recursive: true });
+        writeFileSync(join(legacyModDir(), 'mod.info'), 'legacy');
+    };
+
+    // A non-empty legacy root without the mod folder skips the bundled
+    // bootstrap and leaves 'mod' without an offline fallback.
+    const plantLegacyRootWithoutMod = (): void => {
+        const languageDir = join(
+            configDir(),
+            '.template-legacy',
+            '.template-language',
+        );
+        mkdirSync(languageDir, { recursive: true });
+        writeFileSync(join(languageDir, 'x.txt'), 'template');
+    };
+
+    it('a failed first download leaves no cache isCacheValid accepts, warns, and falls back to legacy', () => {
+        plantLegacyMod();
+        const cacheDir = modCacheDir();
+        const transport = gitLikeTransport(partialClone);
+
+        const result = resolveTemplateDir('mod', {
+            templateTransport: transport,
+        });
+
+        expect(result).toBe(legacyModDir());
+        expect(transport.isCacheValid(cacheDir)).toBe(false);
+        expect(fs.existsSync(cacheDir)).toBe(false);
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            '- git clone failed: timed out',
+        );
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            `Failed to clone template from '${modUrl}'.`,
+        );
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            "Falling back to offline legacy template for 'mod'.",
+        );
+    });
+
+    it('after a failed first download the next call downloads again instead of using the leftovers', () => {
+        plantLegacyMod();
+        const cacheDir = modCacheDir();
+        resolveTemplateDir('mod', {
+            templateTransport: gitLikeTransport(partialClone),
+        });
+
+        const targets: string[] = [];
+        const next = gitLikeTransport((_url, _ref, dest) => {
+            targets.push(dest);
+            completeClone(_url, _ref, dest);
+        });
+
+        const result = resolveTemplateDir('mod', {
+            templateTransport: next,
+        });
+
+        expect(targets).toEqual([cacheDir]);
+        expect(result).toBe(cacheDir);
+        expect(fs.readFileSync(join(cacheDir, 'fresh.txt'), 'utf8')).toBe(
+            'new',
+        );
+        expect(fs.existsSync(join(cacheDir, 'partial.txt'))).toBe(false);
+    });
+
+    it('a failed first download throws as today when no legacy fallback exists, and the partial directory is gone', () => {
+        plantLegacyRootWithoutMod();
+        const cacheDir = modCacheDir();
+        const transport = gitLikeTransport(partialClone);
+
+        expect(() =>
+            resolveTemplateDir('mod', { templateTransport: transport }),
+        ).toThrow(
+            "Failed to resolve template for category 'mod'. " +
+                'Clone failed and no legacy fallback found.',
+        );
+        expect(fs.existsSync(cacheDir)).toBe(false);
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            `Failed to clone template from '${modUrl}'.`,
+        );
+    });
+
+    it('a failed download never removes a destination that existed before the call', () => {
+        const dest = join(fakeHome(), 'existing-destination');
+        mkdirSync(join(dest, 'nested'), { recursive: true });
+        writeFileSync(join(dest, 'nested', 'seeded.txt'), 'keep');
+
+        const cloned = templateManager.cloneRemoteTemplate(
+            modUrl,
+            dest,
+            undefined,
+            gitLikeTransport(partialClone),
+        );
+
+        expect(cloned).toBe(false);
+        expect(fs.existsSync(dest)).toBe(true);
+        expect(
+            fs.readFileSync(join(dest, 'nested', 'seeded.txt'), 'utf8'),
+        ).toBe('keep');
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            '- git clone failed: timed out',
+        );
+    });
+
+    it('a failed download keeps a destination that existed before the call, even an empty one', () => {
+        const dest = join(fakeHome(), 'existing-empty-destination');
+        mkdirSync(dest, { recursive: true });
+
+        const cloned = templateManager.cloneRemoteTemplate(
+            modUrl,
+            dest,
+            undefined,
+            gitLikeTransport(partialClone),
+        );
+
+        expect(cloned).toBe(false);
+        expect(fs.existsSync(dest)).toBe(true);
+    });
+
+    it('when the leftovers cannot be removed the call still reports the failure and falls back', () => {
+        plantLegacyMod();
+        vi.mocked(fs.rmSync).mockImplementation((() => {
+            throw Object.assign(new Error('EBUSY: resource busy'), {
+                code: 'EBUSY',
+            });
+        }) as any);
+
+        const result = resolveTemplateDir('mod', {
+            templateTransport: gitLikeTransport(partialClone),
+        });
+
+        expect(result).toBe(legacyModDir());
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            expect.stringContaining('Could not remove the partial download'),
+        );
+        expect(logger.emitWarn).toHaveBeenCalledWith(
+            undefined,
+            `Failed to clone template from '${modUrl}'.`,
+        );
     });
 });
 

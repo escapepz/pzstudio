@@ -1,21 +1,3 @@
-/**
- * BuildSession — the Development Sync Engine.
- *
- * ONE engine drives `pzstudio build`, `pzstudio watch` and the VS Code
- * auto-sync: hosts watch their own filesystems (chokidar, FileSystemWatcher)
- * and feed file deltas into apply(); the session classifies them and keeps
- * the workshop outputs in sync with the smallest correct amount of work:
- *
- * - plain file deltas (CREATE/CHANGE/DELETE) are applied incrementally;
- * - anything with planner-level semantics (mod.info generation, ignore-rule
- *   files) falls back to a scoped rebuild of the affected mod;
- * - structural changes (project.json) trigger a full rebuild through the
- *   pure planner, exactly like `pzstudio build`.
- *
- * The session is host-agnostic: it plans and executes through the injected
- * ProjectFileSystem and asks the host for fresh plan inputs (config,
- * template dir, source snapshots) whenever it needs to re-read the world.
- */
 import type { ProjectFileSystem } from '@pzstudio/platform';
 import {
     collectIncludedModIds,
@@ -55,7 +37,6 @@ export interface FileDelta {
     path: string;
 }
 
-/** Normalizes a path for comparison (never for filesystem access). */
 function normalizePath(path: string): string {
     return path.replace(/\\/g, '/').replace(/\/+$/, '');
 }
@@ -330,15 +311,24 @@ function isLockError(e: unknown): boolean {
     );
 }
 
+/**
+ * Whether a source read failed because the file is not there — Node's
+ * ENOENT or the editor host's FileNotFound — as opposed to any other
+ * failure (locked, unreadable, ...), which callers report instead.
+ */
 function isMissingSource(e: unknown): boolean {
     const err = e as { code?: string; message?: string } | undefined;
-    return err?.code === 'ENOENT' || (err?.message ?? '').includes('ENOENT');
+    return (
+        err?.code === 'ENOENT' ||
+        err?.code === 'FileNotFound' ||
+        (err?.message ?? '').includes('ENOENT')
+    );
 }
 
 function describeError(e: unknown): string {
     const message = e instanceof Error ? e.message : String(e);
     if (isLockError(e)) {
-        return `${message} (the folder is in use by another program — the change will be re-applied on the next save or full rebuild)`;
+        return `${message} (the file or folder is in use by another program — a full rebuild re-applies the change)`;
     }
     return message;
 }
@@ -348,18 +338,9 @@ export class BuildSession {
     private planInput: Omit<PlanBuildInput, 'variant'> | undefined;
     private variants: BuildVariant[] = [];
     private stopped = false;
-    /** Serializes apply()/rebuild() so overlapping saves cannot interleave. */
     private queue: Promise<unknown> = Promise.resolve();
-    /**
-     * Output subtrees this session has itself produced (variant roots and
-     * mod folders it rebuilt) — the E1 ownership evidence. Destructive
-     * rebuilds may replace content only inside these, or at destinations
-     * that are verifiably empty; everything else fails closed. Scoped by
-     * DEC-2=c (Owner, 2026-11-07) to destinations inside a configured
-     * mod's source folder: an out-of-mod output root is adopted exactly
-     * as `pzstudio build` always has.
-     */
     private readonly ownedOutputPaths: Set<string> = new Set();
+    private readonly rootsNeedingRebuild: Set<string> = new Set();
 
     constructor(host: BuildSessionHost) {
         this.host = host;
@@ -369,28 +350,11 @@ export class BuildSession {
         this.host.log?.(level, message);
     }
 
-    /**
-     * The ownership key a successful write should claim for its variant
-     * root, or undefined when the root is already owned (the steady state:
-     * no scan, no behavior change for legitimate output).
-     */
     private unclaimedRootKey(outPath: string): string | undefined {
         const key = ownershipKey(outPath);
         return this.ownedOutputPaths.has(key) ? undefined : key;
     }
 
-    /**
-     * DEC-2=c (Owner, 2026-11-07): the Stage-1 ownership boundary guards
-     * only destinations inside a configured mod's source folder — the
-     * case-6 layout (doc 15 §1) where an output root nested in the mod
-     * source adopts and destroys user-placed content on the next build.
-     * Destinations outside every mod folder keep the committed adoption
-     * behavior: a fresh session may replace its configured output root
-     * exactly as `pzstudio build` always has. This is a recorded,
-     * temporary deviation from doc 18 B1-A (receipt-less content
-     * preserved everywhere) until the receipt ledger (doc 18 §2–§9)
-     * provides cross-session ownership evidence.
-     */
     private guardsE1Territory(
         destination: string,
         planInput: Omit<PlanBuildInput, 'variant'>,
@@ -421,10 +385,6 @@ export class BuildSession {
         this.variants = [...variants];
         this.planInput = await this.host.getPlanInput();
         await this.buildVariants(this.variants);
-        this.log(
-            'info',
-            `Watching for changes... (${this.variants.join(', ')})`,
-        );
     }
 
     /**
@@ -515,6 +475,7 @@ export class BuildSession {
         if (errors.length > 0) {
             throw new Error(errors.join('\n'));
         }
+        this.rootsNeedingRebuild.clear();
     }
 
     private async applyCoalesced(
@@ -555,9 +516,7 @@ export class BuildSession {
                     workshopTextNeeded = true;
                     break;
                 case 'workshop-preview':
-                    if (delta.type !== 'delete') {
-                        previews.push(delta);
-                    }
+                    previews.push(delta);
                     break;
                 case 'mod-scoped':
                     this.log(
@@ -575,6 +534,20 @@ export class BuildSession {
             }
         }
 
+        const reachesSession = (variants: Iterable<BuildVariant>): boolean =>
+            [...variants].some((variant) => this.variants.includes(variant));
+        const hasWrites =
+            workshopTextNeeded ||
+            previews.length > 0 ||
+            modFiles.some((file) => reachesSession(file.variants)) ||
+            [...scopedByMod.values()].some(reachesSession);
+        if (hasWrites) {
+            const healed = await this.healVanishedVariantRoots(result);
+            if (healed && result.errors.length > 0) {
+                return result;
+            }
+        }
+
         for (const file of modFiles) {
             const variants = file.variants.filter((variant) =>
                 this.variants.includes(variant),
@@ -589,7 +562,11 @@ export class BuildSession {
             await this.rewriteWorkshopText(result);
         }
         for (const preview of previews) {
-            await this.copyPreview(preview, result);
+            if (preview.type === 'delete') {
+                await this.removePreview(result);
+            } else {
+                await this.copyPreview(preview, result);
+            }
         }
 
         if (scopedByMod.size > 0) {
@@ -656,6 +633,51 @@ export class BuildSession {
         }
 
         return result;
+    }
+
+    private async healVanishedVariantRoots(
+        result: SessionApplyResult,
+    ): Promise<boolean> {
+        const planInput = this.planInput!;
+        const heal = async (root: string, why: string): Promise<true> => {
+            this.log(
+                'info',
+                `- The output folder '${root}' ${why} — running a full rebuild before applying the change.`,
+            );
+            await this.doFullRebuild(result);
+            if (!result.fullRebuild) {
+                for (const variant of this.variants) {
+                    const key = ownershipKey(
+                        resolveBuildOutputPath(this.planInput!.config, variant),
+                    );
+                    this.rootsNeedingRebuild.add(key);
+                }
+            }
+            return true;
+        };
+        const roots = this.variants.map((variant) =>
+            resolveBuildOutputPath(planInput.config, variant),
+        );
+        const untrusted = roots.find((root) =>
+            this.rootsNeedingRebuild.has(ownershipKey(root)),
+        );
+        if (untrusted !== undefined) {
+            return heal(untrusted, 'was not rebuilt completely last time');
+        }
+        for (const root of roots) {
+            if (!this.ownedOutputPaths.has(ownershipKey(root))) {
+                continue;
+            }
+            try {
+                await this.host.fs.stat(root);
+            } catch (e) {
+                if (isMissingSource(e)) {
+                    return heal(root, 'is gone');
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     private async doFullRebuild(result: SessionApplyResult): Promise<void> {
@@ -794,13 +816,25 @@ export class BuildSession {
         result: SessionApplyResult,
     ): Promise<void> {
         const planInput = this.planInput!;
+        const descriptionPath = joinPosix(
+            planInput.projectDir,
+            'workshop',
+            'description.txt',
+        );
         let descriptionLines: string[] = [];
         try {
-            const raw = await this.host.fs.read(
-                joinPosix(planInput.projectDir, 'workshop', 'description.txt'),
-            );
+            const raw = await this.host.fs.read(descriptionPath);
             descriptionLines = decodeUtf8(raw).split(/\r?\n/);
-        } catch {}
+        } catch (e) {
+            if (!isMissingSource(e)) {
+                result.errors.push(
+                    `workshop.txt not rewritten: reading '${descriptionPath}' failed (${describeError(
+                        e,
+                    )}) — the outputs keep their previous description.`,
+                );
+                return;
+            }
+        }
         for (const variant of this.variants) {
             try {
                 const outPath = resolveBuildOutputPath(
@@ -848,41 +882,114 @@ export class BuildSession {
         delta: FileDelta,
         result: SessionApplyResult,
     ): Promise<void> {
-        const planInput = this.planInput!;
         for (const variant of this.variants) {
             try {
-                const outPath = resolveBuildOutputPath(
-                    planInput.config,
-                    variant,
+                await this.writePreview(variant, 'copy', () =>
+                    this.host.fs.read(delta.path),
                 );
-                const target = joinPosix(outPath, 'preview.png');
-                const claimsRoot = this.unclaimedRootKey(outPath);
-                await assertNoAliasRoute(
-                    this.host.fs,
-                    planInput.config.outdir,
-                    target,
-                    'write',
-                    `preview.png copy '${target}'`,
+                result.incremental += 1;
+            } catch (e) {
+                result.errors.push(describeError(e));
+            }
+        }
+    }
+
+    private async removePreview(result: SessionApplyResult): Promise<void> {
+        const planInput = this.planInput!;
+        const templatePreviewPath = joinPosix(
+            planInput.workshopTemplateDir,
+            'preview.png',
+        );
+        let templatePreview: Uint8Array | undefined;
+        try {
+            templatePreview = await this.host.fs.read(templatePreviewPath);
+        } catch (e) {
+            if (!isMissingSource(e)) {
+                result.errors.push(
+                    `preview.png not removed: reading '${templatePreviewPath}' failed (${describeError(
+                        e,
+                    )}) — the outputs keep their previous preview.`,
                 );
-                if (claimsRoot && this.guardsE1Territory(outPath, planInput)) {
-                    await assertWritableOwnedOrEmptyDestination(
-                        this.host.fs,
-                        `preview.png copy into '${target}'`,
-                        outPath,
-                        this.ownedOutputPaths,
+                return;
+            }
+        }
+        for (const variant of this.variants) {
+            try {
+                if (templatePreview) {
+                    await this.writePreview(
+                        variant,
+                        'delete',
+                        async () => templatePreview,
+                        true,
                     );
-                }
-                await this.host.fs.write(
-                    target,
-                    await this.host.fs.read(delta.path),
-                );
-                if (claimsRoot) {
-                    this.ownedOutputPaths.add(claimsRoot);
+                } else {
+                    const outPath = resolveBuildOutputPath(
+                        planInput.config,
+                        variant,
+                    );
+                    const target = joinPosix(outPath, 'preview.png');
+                    await assertNoAliasRoute(
+                        this.host.fs,
+                        planInput.config.outdir,
+                        target,
+                        'delete',
+                        `preview.png delete '${target}'`,
+                    );
+                    await this.assertPreviewOwnedOrEmpty(outPath, target);
+                    await this.host.fs.delete(target, { recursive: true });
                 }
                 result.incremental += 1;
             } catch (e) {
                 result.errors.push(describeError(e));
             }
+        }
+    }
+
+    private async writePreview(
+        variant: BuildVariant,
+        action: 'copy' | 'delete',
+        read: () => Promise<Uint8Array>,
+        requireOwnedLeaf = false,
+    ): Promise<void> {
+        const planInput = this.planInput!;
+        const outPath = resolveBuildOutputPath(planInput.config, variant);
+        const target = joinPosix(outPath, 'preview.png');
+        await assertNoAliasRoute(
+            this.host.fs,
+            planInput.config.outdir,
+            target,
+            'write',
+            `preview.png ${action} '${target}'`,
+        );
+        if (requireOwnedLeaf) {
+            await this.assertPreviewOwnedOrEmpty(outPath, target);
+        }
+        const claimsRoot = this.unclaimedRootKey(outPath);
+        if (claimsRoot && this.guardsE1Territory(outPath, planInput)) {
+            await assertWritableOwnedOrEmptyDestination(
+                this.host.fs,
+                `preview.png ${action} into '${target}'`,
+                outPath,
+                this.ownedOutputPaths,
+            );
+        }
+        await this.host.fs.write(target, await read());
+        if (claimsRoot) {
+            this.ownedOutputPaths.add(claimsRoot);
+        }
+    }
+
+    private async assertPreviewOwnedOrEmpty(
+        outPath: string,
+        target: string,
+    ): Promise<void> {
+        if (this.guardsE1Territory(outPath, this.planInput!)) {
+            await assertOwnedOrEmptyDestination(
+                this.host.fs,
+                'preview.png delete',
+                target,
+                this.ownedOutputPaths,
+            );
         }
     }
 }

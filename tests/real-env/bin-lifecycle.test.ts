@@ -3,11 +3,6 @@ import path from 'path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { RealEnvWorkspace } from '../helpers/real-env';
 
-/**
- * Real-environment tests for the project-management commands (migrate,
- * modconfig, list, modinfo, rename, outdir): each run mutates the fixture
- * project or the fake home's global config through the spawned binary.
- */
 describe('real env: project lifecycle commands', () => {
     let workspace: RealEnvWorkspace;
 
@@ -91,6 +86,7 @@ describe('real env: project lifecycle commands', () => {
             expect(
                 workspace.readJson('project.json').mods.disk_mod.author,
             ).toBe('RealEnvAuthor');
+            expect(workspace.exists('project.json.tmp')).toBe(false);
 
             const showResult = await workspace.run(['modconfig', 'disk_mod']);
             expect(showResult.exitCode).toBe(0);
@@ -229,6 +225,64 @@ describe('real env: project lifecycle commands', () => {
             expect(workspace.read(luaPath)).toContain('owned by renamed_mod');
         });
 
+        it('keeps the mod.info URL segment', async () => {
+            writeProjectFixture(workspace);
+            workspace.write(
+                'disk_mod/mod.info',
+                'id=disk_mod\nurl=https://github.com/who/disk_mod\n',
+            );
+
+            const result = await workspace.run([
+                'rename',
+                'disk_mod',
+                'renamed_mod',
+                '--yes',
+            ]);
+            expect(result.exitCode).toBe(0);
+
+            expect(workspace.read('renamed_mod/mod.info')).toBe(
+                'id=renamed_mod\nurl=https://github.com/who/disk_mod\n',
+            );
+        });
+
+        it('keeps a nested repo config and ignored files', async () => {
+            writeProjectFixture(workspace);
+            const gitConfig =
+                '[remote "origin"]\n\turl = git@github.com:who/disk_mod.git\n';
+            workspace.write('disk_mod/.git/config', gitConfig);
+            workspace.write('disk_mod/.gitkeep', '');
+            workspace.write('disk_mod/.gitignore', 'export/\n');
+            workspace.write('disk_mod/.gitmodules', '[submodule "lib"]\n');
+            workspace.write('disk_mod/.github/workflows/ci.yml', 'name: ci\n');
+            workspace.write('disk_mod/export/data.bin', 'exported disk_mod\n');
+
+            const result = await workspace.run([
+                'rename',
+                'disk_mod',
+                'renamed_mod',
+                '--yes',
+            ]);
+            expect(result.exitCode).toBe(0);
+            expect(result.stderr).not.toContain('Scaffolding into');
+
+            expect(workspace.exists('disk_mod')).toBe(false);
+            expect(workspace.exists('renamed_mod/.git/config')).toBe(true);
+            expect(workspace.read('renamed_mod/.git/config')).toBe(gitConfig);
+            expect(workspace.exists('renamed_mod/.gitkeep')).toBe(true);
+            expect(workspace.exists('renamed_mod/.gitignore')).toBe(true);
+            expect(workspace.exists('renamed_mod/.gitmodules')).toBe(true);
+            expect(
+                workspace.exists('renamed_mod/.github/workflows/ci.yml'),
+            ).toBe(true);
+            expect(workspace.exists('renamed_mod/export/data.bin')).toBe(true);
+            expect(workspace.read('renamed_mod/export/data.bin')).toBe(
+                'exported disk_mod\n',
+            );
+            expect(
+                workspace.readJson('project.json').mods.renamed_mod,
+            ).toBeDefined();
+        });
+
         it('previews a dry run without changing anything', async () => {
             writeProjectFixture(workspace);
             workspace.write(
@@ -316,9 +370,6 @@ describe('real env: project lifecycle commands', () => {
             ]);
             expect(result.exitCode).toBe(1);
             expect(result.stderr).toContain('already exists');
-            // The pre-existing directory was never touched — the ownership
-            // guard's rollback only ever removes what this invocation
-            // created (mechanics pinned in tests/unit/add-rollback.test.ts).
             expect(workspace.read(path.join('ghost_mod', 'owned.txt'))).toBe(
                 'mine',
             );
@@ -351,11 +402,27 @@ describe('real env: project lifecycle commands', () => {
             expect(result.exitCode).toBe(1);
             expect(result.stderr).toContain('does not exist');
         });
+
+        it('outdir refuses to overwrite a malformed global config and leaves it byte-identical', async () => {
+            fs.mkdirSync(workspace.path('custom_out'), { recursive: true });
+            const config = path.join('.pzstudio', 'config.json');
+            workspace.writeHome(config, '{ torn');
+
+            const result = await workspace.run(['outdir', 'custom_out']);
+
+            expect(result.exitCode).toBe(1);
+            expect(result.stderr).toContain('Problem:');
+            expect(result.stderr).toContain('config.json');
+            expect(workspace.read(config, 'home')).toBe('{ torn');
+            expect(workspace.exists(`${config}.tmp`, 'home')).toBe(false);
+            expect(
+                fs
+                    .readdirSync(workspace.homePath('.pzstudio'))
+                    .filter((name) => name.endsWith('.tmp')),
+            ).toEqual([]);
+        });
     });
 
-    // d11-F8: invalid enum values exit 2 wherever they are rejected — the
-    // handler path now carries the same usage-error semantics (and message
-    // style) as the parse-stage enum check.
     describe('invalid enum values exit 2 (d11-F8)', () => {
         it('build --materialize=bogus exits 2 with the parse-stage message style', async () => {
             writeProjectFixture(workspace);
@@ -371,9 +438,6 @@ describe('real env: project lifecycle commands', () => {
         });
 
         it('build --transport=bogus keeps the parse-stage enum rejection (exit 2, contrast pin)', async () => {
-            // Rejected before any lifecycle side effect (Commander choice
-            // check on the bin door; the embedded door words it through
-            // validateInvocation) — only the exit code is shared contract.
             const result = await workspace.run(['build', '--transport=bogus']);
             expect(result.exitCode).toBe(2);
             expect(result.stderr).toContain('--transport');

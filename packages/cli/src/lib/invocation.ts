@@ -3,11 +3,11 @@ import type { TemplateTransport } from '@pzstudio/platform';
 
 export interface PzStudioLogger {
     log(message: string): void;
-    info(message: string): void; // progress
-    warn(message: string): void; // warning
-    error(error: string | Error): void; // failure
-    verbose?(message: string): void; // debug (optional; engine default sink falls back to stderr)
-    clear?(): void; // optional; still unused by the engine
+    info(message: string): void;
+    warn(message: string): void;
+    error(error: string | Error): void;
+    verbose?(message: string): void;
+    clear?(): void;
 }
 
 export type PzStudioSettingsLayer = IVsCodeSettings;
@@ -33,7 +33,7 @@ export type InteractionMode = 'interactive' | 'non-interactive' | 'embedded';
 
 export interface InvocationDefaults {
     logger: PzStudioLogger;
-    templateTransport: TemplateTransport; // received fully resolved
+    templateTransport: TemplateTransport;
 }
 
 export interface InvocationInputs extends InvocationDefaults {

@@ -83,7 +83,7 @@ Write contract:
 ```
 {
   "templates": {
-    "project":  { "url": "https://github.com/escapepz/...git", "ref": "42.21.0" },
+    "project":  { "url": "https://github.com/escapepz/...git", "ref": "<the release bundled with this PZ Studio version>" },
     "mod":      { … }, "workshop": { … }, "language": { … }
   },
   "useSymlinks": true,
@@ -111,12 +111,28 @@ Behavior notes:
   on a mount where junctions cannot be created (WSL/SMB) sets `"copy"` here
   once, without dirtying tracked project files. `--no-materialize` skips
   deployment for one invocation.
-- Created with all defaults on the first *real* command (pure invocations like
-  `--help`/`--version` create nothing — CLI-1 contract).
+- Created with all defaults by every front-door invocation, `--help`/`--version`
+  included; the scaffold never touches an existing file.
 - Migrated automatically at startup when the legacy shape is detected (two reporting
   layers — see `01-root-flow.md`).
-- Validation failure on read → warning + in-memory defaults (the corrupt file is NOT
-  overwritten except by an explicit `outdir` / `migrate` write).
+- Unreadable on load, the command runs on in-memory defaults.
+  Unparseable JSON gives one warning per command; a file that parses but fails
+  validation (not being an object is one such failure) warns on the commands that
+  validate the config (`build`, `watch`, `outdir`, `usage on|off|status`).
+  Read-only commands keep running, and `--version`/`--help` read nothing and
+  print nothing.
+- **Such a file is never replaced.** `outdir`, `usage on|off` and `migrate` refuse with
+  exit 1 — `Cannot save ~/.pzstudio/config.json: the existing file is not valid.` — and
+  leave the bytes as they were: fix the file, or delete it to start from the defaults
+  (`migrate` refuses this way only when it has a config to write: a file that does
+  not parse stops the command earlier with its own parse error, and one already in
+  the current shape is reported as up to date and left alone).
+  The automatic startup migration skips its write the same way and warns
+  `Failed to persist config migration`. An empty file counts as missing keys and is
+  still replaced.
+- Every write goes through `config.json.<pid>.tmp` and a rename (the CLI and the
+  extension host can write at the same time); a refused rename is retried briefly,
+  then the file is written directly.
 - Template URL accepts `user/repo`, `user/repo@tag`, `user/repo#branch` and full https URLs;
   only github.com repositories are allowed.
 - `experimental.integration` here is the global opt-in fallback for projects that do not
@@ -167,8 +183,10 @@ Planner rules worth remembering:
 
 ## .pzstudioignore and .gitignore
 
-Per-directory ignore rules for every copy/scaffold operation (new, add, build,
-rename), the watch/devsync filters, and the extension's project explorer. Both
+Per-directory ignore rules for every copy/scaffold operation (new, add, build),
+the file walk that `rename` rewrites mod ids through (it moves the folder with
+one directory rename instead of copying through the filter), the watch/devsync
+filters, and the extension's project explorer. Both
 files are rule sources for one matching engine: `createIgnoreMatcher` in
 `@pzstudio/core` (`packages/core/src/execute.ts` — the `ignore` package with
 real gitignore semantics) decides every drop, while each consumer reads its
@@ -207,7 +225,9 @@ exact-file.txt        ← plain entry: matches only at this file's own level (fi
 - **Rails** (`createIgnoreMatcher`): `mod.info`, `.pzstudioignore` and `.gitignore`
   are always included regardless of rules, at any depth — rules only ever hide or
   copy-filter, they can never hide these three.
-- Hardcoded always-ignored regardless: `.git`, `.github`, `.gitmodules`, `.gitkeep`.
+- Hardcoded always-ignored by the copy filters, whatever the rules: `.git`,
+  `.github`, `.gitmodules`, `.gitkeep`. `rename` moves the folder instead of copying
+  it, so all four survive a rename; its rewrite walk skips only `.git` entries.
 - `.pzstudioignore` itself is carried over during `new` (so user rules survive) but excluded
   from mod scaffolding during `add`/`build` (`excludeIgnoreFile`). Under the build copy's
   dot-file option (`ignoreDotFiles`), `.pzstudioignore` is exempt from dot-file exclusion
@@ -224,17 +244,17 @@ exact-file.txt        ← plain entry: matches only at this file's own level (fi
 
 ## What writes where (matrix)
 
-| File | new | add | delete | rename | modconfig | modinfo | migrate | outdir | build/watch | clean |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `<project>/project.json` | ✔ create (via staging) | ✔ | ✔ | ✔ | ✔ | — | ✔ | — | — | — |
-| `<project>/<modId>/**` | ✔ create (via staging) | ✔ create (+rollback) | ✔ delete | ✔ move+rewrite | — | mod.info only | — | — | — | — |
-| `<project>/package.json` scripts | ✔* | ✔* | ✔* | ✔* | — | — | — | — | — | — |
-| `.template-mod/` | ✔ create | ✔ seed (when cache absent) | — | — | — | — | — | — | — | — |
-| `~/.pzstudio/config.json` | — | — | — | — | — | — | ✔ | ✔ | — | — |
-| `~/.pzstudio/templates/**` | cache/clone | cache/clone | — | — | — | — | — | — | cache/clone (workshop) | — |
-| `~/.pzstudio/.template-legacy/**` | bootstrap (first legacy need) | same | — | — | — | — | — | — | same | — |
-| `<project>/dist/**` | — | — | — | — | — | — | — | — | ✔ full ownership | ✔ delete only |
-| `<outdir>/<Item>` (deployment) | — | — | — | — | — | — | — | — | ✔ junction or marker-gated copy only | — |
+| File | new | add | delete | rename | modconfig | modinfo | migrate | outdir | usage | build/watch | clean |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `<project>/project.json` | ✔ create (via staging) | ✔ | ✔ | ✔ | ✔ | — | ✔ | — | — | — | — |
+| `<project>/<modId>/**` | ✔ create (via staging) | ✔ create (+rollback) | ✔ delete | ✔ move+rewrite | — | mod.info only | — | — | — | — | — |
+| `<project>/package.json` scripts | ✔* | ✔* | ✔* | ✔* | — | — | — | — | — | — | — |
+| `.template-mod/` | ✔ create | ✔ seed (when cache absent) | — | — | — | — | — | — | — | — | — |
+| `~/.pzstudio/config.json` | — | — | — | — | — | — | ✔ | ✔ | ✔ | — | — |
+| `~/.pzstudio/templates/**` | cache/clone | cache/clone | — | — | — | — | — | — | — | cache/clone (workshop) | — |
+| `~/.pzstudio/.template-legacy/**` | bootstrap (first legacy need) | same | — | — | — | — | — | — | — | same | — |
+| `<project>/dist/**` | — | — | — | — | — | — | — | — | — | ✔ full ownership | ✔ delete only |
+| `<outdir>/<Item>` (deployment) | — | — | — | — | — | — | — | — | — | ✔ junction or marker-gated copy only | — |
 
 `*` = only when `experimental.integration` is opted in (default OFF — BREAKING, CLI-10).
 

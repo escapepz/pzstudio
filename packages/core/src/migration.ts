@@ -35,10 +35,6 @@ export interface MigrationUpgradeOptions {
     onNotice?: (message: string, level: 'info' | 'warn') => void;
 }
 
-/**
- * The current workshop.visibility enum. Validation rejects anything else,
- * so the migration must produce one of these values.
- */
 const VISIBILITY_VALUES: WorkshopVisibility[] = [
     'public',
     'friendsOnly',
@@ -46,15 +42,6 @@ const VISIBILITY_VALUES: WorkshopVisibility[] = [
     'unlisted',
 ];
 
-/**
- * Legacy workshop.visibility vocabulary mapped onto the current enum.
- * Versionless (v1) projects predate the field entirely; the numeric codes
- * and the "friends" spellings are the Steam visibility vocabulary the
- * rest of the toolchain (workshop.txt/vdf) has always accepted. Values
- * outside this table fall back to the safe default 'unlisted' — the same
- * default the project template ships — so a migrated file always
- * validates instead of stranding the user on workshop visibility.
- */
 const LEGACY_VISIBILITY_MAP: Record<string, WorkshopVisibility> = {
     '0': 'public',
     '1': 'friendsOnly',
@@ -67,12 +54,6 @@ const LEGACY_VISIBILITY_MAP: Record<string, WorkshopVisibility> = {
 
 const DEFAULT_VISIBILITY: WorkshopVisibility = 'unlisted';
 
-/**
- * Normalizes a legacy workshop.visibility value onto the current enum:
- * already-valid values pass through, known legacy vocabulary maps
- * faithfully, anything unknown (including a missing field) takes the
- * documented safe default 'unlisted'.
- */
 function normalizeVisibility(value: unknown): WorkshopVisibility {
     if (VISIBILITY_VALUES.includes(value as WorkshopVisibility)) {
         return value as WorkshopVisibility;
@@ -84,11 +65,6 @@ function normalizeVisibility(value: unknown): WorkshopVisibility {
     return LEGACY_VISIBILITY_MAP[key] ?? DEFAULT_VISIBILITY;
 }
 
-/**
- * The placeholder a legacy mod without a description migrates to. The
- * empty string is the toolchain's established placeholder: validation
- * accepts it and the migrate command's mod.info sync claims it (d08-B4).
- */
 const DEFAULT_MOD_DESCRIPTION = '';
 
 /**

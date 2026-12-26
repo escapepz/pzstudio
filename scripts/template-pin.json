@@ -12,11 +12,11 @@
     {
         "name": ".template-workshop",
         "url": "https://github.com/escapepz/pzstudio-template-workshop",
-        "mode": "branch"
+        "mode": "tag"
     },
     {
         "name": ".template-language",
         "url": "https://github.com/escapepz/pzstudio-template-language",
-        "mode": "branch"
+        "mode": "tag"
     }
 ]

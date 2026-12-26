@@ -39,7 +39,7 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> Starting : toggle (phase idle)
     Starting --> Starting : stop() queues a request<br/>(state stays starting)
-    Starting --> Syncing : session.start(['main','development'])<br/>+ watcher created
+    Starting --> Syncing : watcher created, then session.start(['main','development'])<br/>+ session published
     Starting --> Stopping : start settles with a queued stop —<br/>controller.stop() runs immediately
     Starting --> Idle : start failure → lastError retained
     Syncing --> Syncing : watcher events → pending[] → debounce 300ms → apply(batch)
@@ -54,19 +54,24 @@ stateDiagram-v2
    the window stays up until the initial build settles, UX-06). **No
    success message**: the status-bar item flipping to its spinner is the
    started feedback (UX-15 behavior change).
-2. **Start** (`devsync.ts:96-143`): guarded by `active || starting`
+2. **Start** (`devsync.ts:65-174`): guarded by `active || starting`
    (re-entrant starts are silently ignored — the controller's own guard,
    kept in place as the second line of defense behind the command's
-   phase gate). `session.start(['main', 'development'])` runs the **initial
-   full build of both outputs** inside the command's progress window. Then
-   a `FileSystemWatcher` with `RelativePattern(projectDir, '**/*')`
-   observes create/change/delete.
-3. **Event feed** (`devsync.ts:167-215`): every event is appended to
+   phase gate). A `FileSystemWatcher` is created first, based on the
+   workspace folder that contains the project, and on the project folder
+   itself only when no workspace folder claims it
+   (`RelativePattern(base, '**/*')`, `devsync.ts:89-94`); it observes
+   create/change/delete from then on. `session.start(['main',
+   'development'])` then runs the **initial full build of both outputs**
+   inside the command's progress window: a change seen while the build
+   runs is applied right after it, and the two ready lines print only once
+   the session is wired.
+3. **Event feed** (`devsync.ts:226-279`): every event is appended to
    `pending` as a `FileDelta`; a single timer flushes after
    **`WATCH_DEBOUNCE_MS` = 300 ms** (value re-exported from
    `packages/cli/src/lib/watch-shared.ts:12`; new events during a flush
    restart the debounce — bursts coalesce into one pass).
-4. **Apply** (`devsync.ts:217-272`): `session.apply(batch)` never throws; the
+4. **Apply** (`devsync.ts:281-321`): `session.apply(batch)` never throws; the
    session serializes, coalesces and classifies deltas (core
    `classifyDelta`, `packages/core/src/buildsession.ts:129-219`):
    file edits → incremental per-mod write; `mod.info`, `.pzstudioignore` or
@@ -106,9 +111,9 @@ one piece of logic of its own — the **queued-stop protocol** — and no second
 start-guard (the controller keeps its own re-entrancy guard).
 
 **Queued-stop protocol** (`devSyncState.ts:164-175,199-220`): the controller
-alone cannot survive a stop during its initial build — `controller.start()`
-assigns session and watcher only after its await settles, so a `stop()` in
-that window would be silently overwritten and the session would survive.
+honors a stop that lands during its initial build (`controller.start()`
+publishes nothing after it), but only the manager owns the phase, and a
+start that settles after a stop was requested must not land `syncing`.
 The manager therefore treats a stop while `starting` as a request only (the
 state stays `starting`); when the start settles, it runs `controller.stop()`
 IMMEDIATELY and lands `idle` — the state path is starting → (start settles)
@@ -181,6 +186,34 @@ CLI engine keep the plain logger — 'Show Details' only.
 The two hosts are intentionally **not** identical beyond the engine: the
 exported `isWatchPathIgnored` (`api.ts:47-51`) exists so hosts can
 pre-filter, but the extension currently does not use it (UX-09).
+
+## Build, Clean and tasks stop the sync (stop-before)
+
+**Build, Clean and the build tasks stop the sync of the same project first.**
+`pzstudio.build` and `pzstudio.clean` call `DevSyncManager.haltProject(fsPath)` after the
+consent decision, and every `pzstudio` task right before `studio.run`. The call stops a
+`starting` or `syncing` run of that project and resolves once the manager is `idle` (a start
+in flight is awaited, an apply in flight is drained), so a clean can no longer remove
+`dist/<Item>` under a session that then writes a partial item back into it. Another
+folder's sync is not touched (paths compare resolved, case-insensitively on Windows), and a
+cancelled dialog leaves the sync running. The run is not resumed: the status bar shows
+`DevSync off`, the explorer badge disappears, and the surface the user is looking at gets
+one line (`[INFO]` in the output channel for a command, the task terminal for a task) —
+none when nothing was stopped.
+
+**A vanished output folder is rebuilt on the next save.** When `dist/<Item>` disappears
+while the sync runs (`pzstudio clean` in another terminal, a manual delete), the next save
+runs a full rebuild before applying the change instead of writing into the folder the
+session still believes it owns: the channel prints `- The output folder '…' is gone —
+running a full rebuild before applying the change.` and the summary ends in
+`full rebuild`. `pzstudio watch` in one terminal and `pzstudio clean` in another remain
+uncoordinated; this is what heals that case.
+
+**Preview and description deltas follow the source.** Deleting `workshop/preview.png`
+removes `preview.png` from the synced output, or puts the workshop template's preview back
+when the template ships one. A `workshop/description.txt` that cannot be read keeps the
+previous description in both outputs and reports the read error; a deleted file still clears
+it, as a full build does.
 
 ## Known gaps / sharp edges (details in audit file)
 

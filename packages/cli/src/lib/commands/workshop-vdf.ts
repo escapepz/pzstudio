@@ -9,10 +9,7 @@ import { info } from '../logger';
 import { extractFlag } from '../args';
 import { distRootOf, projectDir, resolveProjectConfig } from '../helper';
 import { resolveBuildOutputPath, type IProjectConfig } from '@pzstudio/core';
-/* eslint-disable @typescript-eslint/ban-ts-comment */
-// @ts-ignore - necessary because we can't reliably predict if typescript will resolve this outside src without structural errors in some configs
 import workshopVdfSchema from '../../../assets/workshop.vdf.schema.json';
-/* eslint-enable @typescript-eslint/ban-ts-comment */
 
 const PREVIEW_NAMES = [
     'preview.gif',

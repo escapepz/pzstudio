@@ -272,11 +272,9 @@ describe('real env: watch keeps stdout clean (CLI-2)', () => {
                     );
                     expect(spawned.getStdout().trim()).toBe('');
 
-                    // The watcher subscribes AFTER session.start() prints
-                    // "Watching for changes...", so a single edit can land
-                    // before the subscription is active on fast runners.
-                    // Wait for the ready line, then touch the source until a
-                    // batch syncs — whichever touch lands after attach wins.
+                    // The ready line now prints after the watcher attach, so
+                    // the race this loop worked around is fixed; the loop
+                    // stays for the POSIX-only path.
                     await spawned.waitFor(
                         ({ stderr }) => stderr.includes('Watching for changes'),
                         20000,
@@ -307,7 +305,7 @@ describe('real env: watch keeps stdout clean (CLI-2)', () => {
                             );
                             synced = true;
                         } catch {
-                            // Subscription not attached yet — touch again.
+                            // No sync inside this attempt — touch again.
                         }
                     }
                     expect(synced).toBe(true);

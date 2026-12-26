@@ -13,15 +13,17 @@ import { registerModinfoCommand } from './modinfo';
 import { registerModStateCommands } from './modstate';
 import { registerConfigureCommand } from './configure';
 import { registerOpenProjectJsonCommand } from './openProjectJson';
+import type { DevSyncStopper } from '../util/devSyncState';
 
 export function registerAllCommands(
     context: vscode.ExtensionContext,
     execute: ExecutePZCommand,
     studio: PzStudio,
+    stopper?: DevSyncStopper,
 ): vscode.Disposable[] {
     return [
-        registerBuildCommand(execute),
-        registerCleanCommand(execute),
+        registerBuildCommand(execute, stopper),
+        registerCleanCommand(execute, stopper),
         registerUpdateCommand(execute),
         ...registerNewCommands(context, execute),
         registerAddCommand(execute),

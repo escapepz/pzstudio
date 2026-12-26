@@ -519,14 +519,6 @@ describe('consoleLog analyzeConsoleLog basename tier', () => {
     });
 });
 
-/**
- * d24-B6 pin: the wren day24 step 55-56 fixture shape — a plain
- * `stack traceback:` envelope whose ONLY continuation is the
- * KahluaException headline naming a real project lua basename (no Lua
- * frames, no SEVERE full path). The analyzer must still classify the
- * block as lua-syntax-error AND attribute it via the basename tier
- * against the open project's sources.
- */
 describe('consoleLog analyzeConsoleLog KahluaException-only shape (d24-B6)', () => {
     const WREN_KAHLUA_BLOCK = [
         'ERROR: LuaManager  f:5> stack traceback:',

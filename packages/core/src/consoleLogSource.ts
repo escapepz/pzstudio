@@ -1,13 +1,3 @@
-/**
- * Workspace-side attribution source for console.txt findings: walks one
- * context mod's project sources and indexes every Lua file by basename, so
- * findings can click-to-file even without a SEVERE full path (design
- * §Attribution ladder, tier 3).
- *
- * Browser-safe: the walk runs entirely through the injected
- * `ProjectFileSystem` contract — no Node builtins, no `process`.
- */
-
 import type { DirectoryEntry, ProjectFileSystem } from '@pzstudio/platform';
 import type { ConsoleLogModContext } from './consoleLog';
 

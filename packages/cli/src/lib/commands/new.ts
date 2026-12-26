@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, renameSync } from 'fs';
 import { join, resolve } from 'path';
+import { isValidModId } from '@pzstudio/core';
 import { expect } from '../expect';
 import { CliError } from '../errors';
 import { addHelp } from '../help';
@@ -16,6 +17,7 @@ import {
 } from '../helper';
 import { engineIo, info, log, verbose, warn } from '../logger';
 import { extractFlag, hasFlag } from '../args';
+import { CliUsageError } from '../parser';
 import {
     resolveTemplateDirForEngine,
     readGlobalConfig,
@@ -70,10 +72,17 @@ export async function newCmd(projectTitle: string, modId?: string) {
         forceUpdate,
     );
 
+    const derivedFrom = modId || projectTitle;
     modId = formatTitleToId(modId || projectTitle);
     if (!modId) {
         throw new Error(
             `Cannot derive a valid mod id from '${modId || projectTitle}': it must contain at least one letter or digit.`,
+        );
+    }
+
+    if (!isValidModId(modId)) {
+        throw new CliUsageError(
+            `Invalid mod id '${modId}' for command [new]: it must be a safe folder name (no path separators, drive colon or reserved device names). It was derived from '${derivedFrom}'.`,
         );
     }
 

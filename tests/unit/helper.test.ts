@@ -189,6 +189,43 @@ describe('Helper Library', () => {
             expect(config!.workshop.visibility).toBe('unlisted');
             expect(config!.schemaVersion).toBe(PROJECT_SCHEMA_VERSION);
         });
+
+        it('readProjectConfig rejects a path-unsafe mod id', () => {
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue(
+                JSON.stringify({
+                    workshop: { title: 'Test', visibility: 'public', tags: [] },
+                    mods: { '..': { name: '..', description: '' } },
+                }),
+            );
+
+            expect(() => readProjectConfig()).toThrow(
+                /Validation failed for project\.json/,
+            );
+            expect(() => readProjectConfig()).toThrow(
+                /is not a valid folder name/,
+            );
+        });
+
+        it('readProjectConfig rejects a non-enum build.modInfo', () => {
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue(
+                JSON.stringify({
+                    workshop: { title: 'Test', visibility: 'public', tags: [] },
+                    mods: {
+                        mod1: {
+                            name: 'Mod 1',
+                            description: 'Desc',
+                            build: { modInfo: 'skip ' },
+                        },
+                    },
+                }),
+            );
+
+            expect(() => readProjectConfig()).toThrow(
+                /Validation failed for project\.json:[\s\S]*\[project\.json:mods\.mod1\.build\.modInfo\][\s\S]*must be one of: auto, skip, auto-if-missing/,
+            );
+        });
     });
 
     describe('atomicWriteJson', () => {
@@ -259,6 +296,45 @@ describe('Helper Library', () => {
                 .mock.calls.find((c) => c[0].includes('.tmp'));
             const writtenContent = JSON.parse(writeCall![1] as string);
             expect(writtenContent.useSymlinks).toBeUndefined();
+        });
+
+        it('never removes the target before the rename', () => {
+            const filePath = 'project.json';
+            const updated = { title: 'New' };
+
+            vi.mocked(fs.existsSync).mockReturnValue(true);
+            vi.mocked(fs.readFileSync).mockReturnValue('{}');
+
+            const rmBefore = vi.mocked(fs.rmSync).mock.calls.length;
+            atomicWriteJson(filePath, updated);
+            const removed = vi
+                .mocked(fs.rmSync)
+                .mock.calls.slice(rmBefore)
+                .map(([p]) => String(p));
+
+            expect(removed.some((p) => p.endsWith('project.json'))).toBe(false);
+        });
+
+        it('the target still exists when renameSync runs', () => {
+            const filePath = 'project.json';
+            const updated = { title: 'New' };
+
+            const removed = new Set<string>();
+            vi.mocked(fs.rmSync).mockImplementation((p) => {
+                removed.add(String(p));
+            });
+            vi.mocked(fs.existsSync).mockImplementation(
+                (p) => !removed.has(String(p)),
+            );
+
+            let targetAtRename: boolean | undefined;
+            vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+                targetAtRename = fs.existsSync(filePath);
+            });
+
+            atomicWriteJson(filePath, updated);
+
+            expect(targetAtRename).toBe(true);
         });
     });
 

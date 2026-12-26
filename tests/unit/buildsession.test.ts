@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MemoryFileSystem } from '../helpers/memory-file-system';
-import type { ProjectFileSystem } from '@pzstudio/platform';
+import type { DeleteOptions, ProjectFileSystem } from '@pzstudio/platform';
 import {
     BuildSession,
     BuildSessionHost,
@@ -196,6 +196,15 @@ describe('classifyDelta (pure)', () => {
                 planInput,
             ),
         ).toMatchObject({ kind: 'ignore' });
+    });
+
+    it('classifies a preview delete as workshop-preview', () => {
+        expect(
+            classifyDelta(
+                { type: 'delete', path: '/proj/workshop/preview.png' },
+                planInput,
+            ),
+        ).toEqual({ kind: 'workshop-preview' });
     });
 
     it('classifies mod files with their included variants', () => {
@@ -516,6 +525,233 @@ describe('BuildSession (fs-driven sync engine)', () => {
         await session.stop();
     });
 
+    it('keeps the previous description when description.txt cannot be read for a reason other than not-found', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (
+                failReads &&
+                uri === `${PROJECT_DIR}/workshop/description.txt`
+            ) {
+                throw Object.assign(new Error('EBUSY: resource busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        failReads = true;
+        const result = await session.apply([
+            { type: 'change', path: '/proj/workshop/description.txt' },
+        ]);
+        failReads = false;
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toContain('description.txt');
+        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+        await session.stop();
+    });
+
+    it('drops the description when description.txt is deleted, like a full build', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        await fs.delete(`${PROJECT_DIR}/workshop/description.txt`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/description.txt' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).not.toContain(
+            'description=',
+        );
+        await session.stop();
+    });
+
+    it('treats a FileNotFound code as not-found', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'keep me',
+        );
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (
+                failReads &&
+                uri === `${PROJECT_DIR}/workshop/description.txt`
+            ) {
+                throw Object.assign(
+                    new Error(
+                        `FileNotFound: '${PROJECT_DIR}/workshop/description.txt'`,
+                    ),
+                    { code: 'FileNotFound' },
+                );
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=keep me',
+        );
+
+        failReads = true;
+        const result = await session.apply([
+            { type: 'change', path: '/proj/workshop/description.txt' },
+        ]);
+        failReads = false;
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).not.toContain(
+            'description=',
+        );
+        await session.stop();
+    });
+
+    it('removes preview.png from every variant when the source preview is deleted', async () => {
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(fs.files.has(`${MAIN_OUT}/preview.png`)).toBe(false);
+        expect(fs.files.has(`${DEV_OUT}/preview.png`)).toBe(false);
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(true);
+        await session.stop();
+    });
+
+    it('restores the workshop template preview when the template ships one', async () => {
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(result.errors).toEqual([]);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe(
+            'TEMPLATE-PNG',
+        );
+        await session.stop();
+    });
+
+    it('a locked preview delete is reported and the rest of the batch is still applied', async () => {
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.delete = async (uri: string, options?: DeleteOptions) => {
+            if (uri === `${MAIN_OUT}/preview.png`) {
+                throw Object.assign(new Error('EBUSY: busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.delete(uri, options);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+            {
+                type: 'change',
+                path: '/proj/my_mod/media/lua/shared/hello.lua',
+            },
+        ]);
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toBe(
+            'EBUSY: busy (the file or folder is in use by another program — a full rebuild re-applies the change)',
+        );
+        expect(
+            await fs.readText(
+                `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(
+            await fs.readText(
+                `${DEV_OUT}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(fs.files.has(`${DEV_OUT}/preview.png`)).toBe(false);
+        await session.stop();
+    });
+
+    it('keeps the previous preview when the template preview cannot be read for a reason other than not-found', async () => {
+        await fs.writeText(`${TEMPLATE_DIR}/preview.png`, 'TEMPLATE-PNG');
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        let failReads = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.read = async (uri: string) => {
+            if (failReads && uri === `${TEMPLATE_DIR}/preview.png`) {
+                throw Object.assign(new Error('EBUSY: resource busy'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.read(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        failReads = true;
+        const result = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        failReads = false;
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toContain(`${TEMPLATE_DIR}/preview.png`);
+        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.incremental).toBe(0);
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(await fs.readText(`${DEV_OUT}/preview.png`)).toBe('PNGDATA');
+        await session.stop();
+    });
+
     it('rebuilds fully and re-baselines when project.json changes', async () => {
         const { host, setConfig } = createHost(fs, config);
         const session = new BuildSession(host);
@@ -580,7 +816,9 @@ describe('BuildSession (fs-driven sync engine)', () => {
         ]);
         failWrites = false;
         expect(result.errors).toHaveLength(1);
-        expect(result.errors[0]).toContain('EBUSY');
+        expect(result.errors[0]).toBe(
+            "EBUSY: resource busy, open 'hello.lua' (the file or folder is in use by another program — a full rebuild re-applies the change)",
+        );
         expect(result.incremental).toBe(0);
 
         const second = await session.apply([
@@ -1103,7 +1341,7 @@ describe('BuildSession E1 ownership guard (fail-closed output mutation)', () => 
         await session.stop();
     });
 
-    it('workshop-text and preview writes respect the ownership boundary', async () => {
+    it('workshop-text and preview writes and deletes respect the ownership boundary', async () => {
         const { host, setConfig } = createHost(fs, config);
         const session = new BuildSession(host);
         await session.start();
@@ -1154,6 +1392,606 @@ describe('BuildSession E1 ownership guard (fail-closed output mutation)', () => 
                 '/proj/my_mod/nested-out/Sync Project - dev_branch/preview.png',
             ),
         ).toBe(true);
+
+        await fs.writeText(
+            '/proj/my_mod/nested-out/Sync Project/preview.png',
+            'user image',
+        );
+        await fs.delete(`${PROJECT_DIR}/workshop/preview.png`);
+        const deleteResult = await session.apply([
+            { type: 'delete', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(deleteResult.errors).toHaveLength(1);
+        expect(deleteResult.errors[0]).toContain('Refusing preview.png delete');
+        expect(
+            await fs.readText(
+                '/proj/my_mod/nested-out/Sync Project/preview.png',
+            ),
+        ).toBe('user image');
+        expect(
+            fs.files.has(
+                '/proj/my_mod/nested-out/Sync Project - dev_branch/preview.png',
+            ),
+        ).toBe(false);
+        await session.stop();
+    });
+});
+
+describe('BuildSession rebuilds a vanished output root', () => {
+    let fs: MemoryFileSystem;
+    let config: IProjectConfig;
+
+    beforeEach(async () => {
+        fs = new MemoryFileSystem();
+        config = baseConfig();
+        await seedProject(fs, config);
+    });
+
+    const HELLO_LUA = `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`;
+    const LUA_CHANGE: FileDelta[] = [{ type: 'change', path: HELLO_LUA }];
+    const MAIN_HELLO = `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`;
+    const DEV_HELLO = `${DEV_OUT}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`;
+
+    function outputKeys(root: string): string[] {
+        return [...fs.files.keys()]
+            .filter((key) => key.startsWith(`${root}/`))
+            .sort();
+    }
+
+    it('rebuilds a vanished claimed variant root before applying incremental deltas', async () => {
+        const { host, logs } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+
+        const result = await session.apply([
+            { type: 'change', path: '/proj/my_mod/media/lua/shared/hello.lua' },
+        ]);
+
+        expect(result.errors).toEqual([]);
+        expect(result.fullRebuild).toBe(true);
+        expect(result.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(
+            await fs.readText(`${MAIN_OUT}/Contents/mods/my_mod/mod.info`),
+        ).toContain('id=my_mod');
+        expect(
+            await fs.readText(
+                `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(
+            await fs.readText(
+                `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/util.lua`,
+            ),
+        ).toBe('print("util")');
+        expect(
+            logs.filter(
+                (line) =>
+                    line.startsWith('info:') && line.includes(`'${MAIN_OUT}'`),
+            ),
+        ).toHaveLength(1);
+        await session.stop();
+    });
+
+    it('rebuilds a vanished claimed variant root before a scoped rebuild', async () => {
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/mod.info`,
+            'id=my_mod\nname=My Mod\n',
+        );
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/mod.info`,
+            'id=my_mod\nname=Renamed Mod\n',
+        );
+
+        const result = await session.apply([
+            { type: 'change', path: '/proj/my_mod/mod.info' },
+        ]);
+
+        expect(result.errors).toEqual([]);
+        expect(result.fullRebuild).toBe(true);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(
+            await fs.readText(`${MAIN_OUT}/Contents/template-file.txt`),
+        ).toBe('template');
+        expect(
+            await fs.readText(`${MAIN_OUT}/Contents/mods/my_mod/mod.info`),
+        ).toContain('name=Renamed Mod');
+        expect(result.scoped).toEqual([
+            { modId: 'my_mod', variants: ['main', 'development'] },
+        ]);
+        await session.stop();
+    });
+
+    it('ignores remembered roots that are not current variants', async () => {
+        const { host, setConfig } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        const moved = baseConfig();
+        moved.outdir = '/moved';
+        setConfig(moved);
+        const relocated = await session.apply([
+            { type: 'change', path: '/proj/project.json' },
+        ]);
+        expect(relocated.errors).toEqual([]);
+        await fs.delete(OUT_DIR, { recursive: true });
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+
+        const result = await session.apply([
+            { type: 'change', path: '/proj/my_mod/media/lua/shared/hello.lua' },
+        ]);
+
+        expect(result.errors).toEqual([]);
+        expect(result.fullRebuild).toBe(false);
+        expect(result.incremental).toBe(2);
+        expect(
+            await fs.readText(
+                '/moved/Sync Project/Contents/mods/my_mod/media/lua/shared/hello.lua',
+            ),
+        ).toBe('print("v2")');
+        expect(
+            await fs.readText(
+                '/moved/Sync Project - dev_branch/Contents/mods/my_mod_dev/media/lua/shared/hello.lua',
+            ),
+        ).toBe('print("v2")');
+        await session.stop();
+    });
+
+    it('does not rebuild when the root probe fails for a reason other than not-found', async () => {
+        let failStat = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.stat = async (uri: string) => {
+            if (failStat && uri === MAIN_OUT) {
+                throw Object.assign(
+                    new Error(`EACCES: permission denied, stat '${uri}'`),
+                    { code: 'EACCES' },
+                );
+            }
+            return fs.stat(uri);
+        };
+        const { host } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.delete(DEV_OUT, { recursive: true });
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+        failStat = true;
+
+        const result = await session.apply([
+            { type: 'change', path: '/proj/my_mod/media/lua/shared/hello.lua' },
+        ]);
+
+        failStat = false;
+        expect(result.errors).toEqual([]);
+        expect(result.fullRebuild).toBe(false);
+        expect(result.incremental).toBe(2);
+        expect(
+            await fs.readText(
+                `${MAIN_OUT}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(
+            await fs.readText(
+                `${DEV_OUT}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(false);
+        expect(fs.files.has(`${DEV_OUT}/workshop.txt`)).toBe(false);
+        await session.stop();
+    });
+
+    it('rebuilds a vanished claimed variant root before a workshop.txt rewrite or a preview copy', async () => {
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(
+            `${PROJECT_DIR}/workshop/description.txt`,
+            'brand new line',
+        );
+        const text = await session.apply([
+            { type: 'create', path: '/proj/workshop/description.txt' },
+        ]);
+        expect(text.errors).toEqual([]);
+        expect(text.fullRebuild).toBe(true);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'description=brand new line',
+        );
+        expect(
+            await fs.readText(`${MAIN_OUT}/Contents/template-file.txt`),
+        ).toBe('template');
+
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(`${PROJECT_DIR}/workshop/preview.png`, 'PNGDATA');
+        const preview = await session.apply([
+            { type: 'create', path: '/proj/workshop/preview.png' },
+        ]);
+        expect(preview.errors).toEqual([]);
+        expect(preview.fullRebuild).toBe(true);
+        expect(await fs.readText(`${MAIN_OUT}/preview.png`)).toBe('PNGDATA');
+        expect(
+            await fs.readText(`${MAIN_OUT}/Contents/mods/my_mod/mod.info`),
+        ).toContain('id=my_mod');
+        await session.stop();
+    });
+
+    it('ignores a variant root the session never built', async () => {
+        config.mods.my_mod = {
+            name: 'My Mod',
+            description: 'A mod.',
+            build: { devOnly: true },
+        } as never;
+        const { host } = createHost(fs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(false);
+        expect(fs.files.has(`${DEV_OUT}/workshop.txt`)).toBe(true);
+
+        await fs.writeText(
+            `${PROJECT_DIR}/my_mod/media/lua/shared/hello.lua`,
+            'print("v2")',
+        );
+        const result = await session.apply([
+            { type: 'change', path: '/proj/my_mod/media/lua/shared/hello.lua' },
+        ]);
+
+        expect(result.errors).toEqual([]);
+        expect(result.fullRebuild).toBe(false);
+        expect(result.incremental).toBe(1);
+        expect(
+            await fs.readText(
+                `${DEV_OUT}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`,
+            ),
+        ).toBe('print("v2")');
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(false);
+        await session.stop();
+    });
+
+    it('does not probe the variant roots for a batch that has nothing to write', async () => {
+        config.mods.dev_mod = {
+            name: 'Dev',
+            description: 'd',
+            build: { devOnly: true },
+        } as never;
+        await fs.writeText(`${PROJECT_DIR}/dev_mod/media/lua/d.lua`, 'dev');
+        const probed: string[] = [];
+        const probingFs: ProjectFileSystem = Object.create(fs);
+        probingFs.stat = async (uri: string) => {
+            if (uri === MAIN_OUT) {
+                probed.push(uri);
+            }
+            return fs.stat(uri);
+        };
+        const { host } = createHost(probingFs, config);
+        const session = new BuildSession(host);
+        await session.start(['main']);
+        await fs.delete(MAIN_OUT, { recursive: true });
+        probed.length = 0;
+
+        for (const deltas of [
+            [],
+            [{ type: 'change', path: '/proj/.vscode/settings.json' }],
+            [{ type: 'change', path: '/proj/dev_mod/media/lua/d.lua' }],
+            [{ type: 'change', path: '/proj/dev_mod/mod.info' }],
+        ] as FileDelta[][]) {
+            const result = await session.apply(deltas);
+            expect(result.errors).toEqual([]);
+            expect(result.fullRebuild).toBe(false);
+        }
+        expect(probed).toEqual([]);
+        expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(false);
+
+        const healed = await session.apply([
+            { type: 'change', path: '/proj/my_mod/media/lua/shared/hello.lua' },
+        ]);
+        expect(healed.errors).toEqual([]);
+        expect(healed.fullRebuild).toBe(true);
+        expect(probed).toEqual([MAIN_OUT]);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        await session.stop();
+    });
+
+    it('does not apply the batch when the rebuild fails before the root exists, and rebuilds on the next save', async () => {
+        let failFetch = false;
+        const { host } = createHost(fs, config);
+        const failingHost: BuildSessionHost = {
+            ...host,
+            getPlanInput: async () => {
+                if (failFetch) {
+                    return Promise.reject(new Error('plan input unreadable'));
+                }
+                return host.getPlanInput();
+            },
+        };
+        const session = new BuildSession(failingHost);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(HELLO_LUA, 'print("v2")');
+        failFetch = true;
+
+        const first = await session.apply(LUA_CHANGE);
+        failFetch = false;
+
+        expect(first).toEqual({
+            incremental: 0,
+            scoped: [],
+            fullRebuild: false,
+            ignored: 0,
+            errors: ['plan input unreadable'],
+        });
+        expect(outputKeys(MAIN_OUT)).toEqual([]);
+
+        const second = await session.apply(LUA_CHANGE);
+
+        expect(second.errors).toEqual([]);
+        expect(second.fullRebuild).toBe(true);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(await fs.readText(MAIN_HELLO)).toBe('print("v2")');
+        expect(await fs.readText(DEV_HELLO)).toBe('print("v2")');
+        await session.stop();
+    });
+
+    it('does not apply the batch when the rebuild fails midway, and rebuilds again although the root exists', async () => {
+        let lockWorkshopTxt = false;
+        const writes: string[] = [];
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.write = async (uri: string, data: Uint8Array) => {
+            writes.push(uri);
+            if (lockWorkshopTxt && uri === `${MAIN_OUT}/workshop.txt`) {
+                throw Object.assign(new Error('EBUSY: resource busy, write'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.write(uri, data);
+        };
+        const { host, logs } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(HELLO_LUA, 'print("v2")');
+        lockWorkshopTxt = true;
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            writes.length = 0;
+            logs.length = 0;
+            const failed = await session.apply(LUA_CHANGE);
+
+            expect(failed.incremental).toBe(0);
+            expect(failed.fullRebuild).toBe(false);
+            expect(failed.errors).toHaveLength(1);
+            expect(failed.errors[0]).toContain('EBUSY');
+            expect(
+                logs.filter(
+                    (line) =>
+                        line.startsWith('info:') &&
+                        line.includes(`'${MAIN_OUT}'`),
+                ),
+            ).toHaveLength(1);
+            expect(fs.files.has(`${MAIN_OUT}/Contents/template-file.txt`)).toBe(
+                true,
+            );
+            expect(fs.files.has(`${MAIN_OUT}/workshop.txt`)).toBe(false);
+            expect(
+                writes.filter((uri) => uri === MAIN_HELLO || uri === DEV_HELLO),
+            ).toEqual([MAIN_HELLO, DEV_HELLO]);
+        }
+
+        lockWorkshopTxt = false;
+        const healed = await session.apply(LUA_CHANGE);
+
+        expect(healed.errors).toEqual([]);
+        expect(healed.fullRebuild).toBe(true);
+        expect(healed.incremental).toBe(2);
+        expect(await fs.readText(`${MAIN_OUT}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(await fs.readText(MAIN_HELLO)).toBe('print("v2")');
+        expect(await fs.readText(DEV_HELLO)).toBe('print("v2")');
+        await session.stop();
+    });
+
+    it('stops rebuilding once a heal has succeeded, on the first try or on a retry', async () => {
+        let failFetch = false;
+        const { host } = createHost(fs, config);
+        const failingHost: BuildSessionHost = {
+            ...host,
+            getPlanInput: async () => {
+                if (failFetch) {
+                    return Promise.reject(new Error('plan input unreadable'));
+                }
+                return host.getPlanInput();
+            },
+        };
+        const session = new BuildSession(failingHost);
+        await session.start();
+        const plainSave = {
+            incremental: 2,
+            scoped: [],
+            fullRebuild: false,
+            ignored: 0,
+            errors: [],
+        };
+
+        await fs.delete(MAIN_OUT, { recursive: true });
+        expect((await session.apply(LUA_CHANGE)).fullRebuild).toBe(true);
+        await fs.writeText(HELLO_LUA, 'print("v3")');
+        expect(await session.apply(LUA_CHANGE)).toEqual(plainSave);
+        expect(await fs.readText(MAIN_HELLO)).toBe('print("v3")');
+
+        await fs.delete(MAIN_OUT, { recursive: true });
+        failFetch = true;
+        await session.apply(LUA_CHANGE);
+        failFetch = false;
+        expect((await session.apply(LUA_CHANGE)).fullRebuild).toBe(true);
+        await fs.writeText(HELLO_LUA, 'print("v4")');
+        expect(await session.apply(LUA_CHANGE)).toEqual(plainSave);
+        expect(await fs.readText(MAIN_HELLO)).toBe('print("v4")');
+        await session.stop();
+    });
+
+    it('rebuilds over a half item in an in-mod root on the next save', async () => {
+        config.outdir = '/proj/my_mod/nested-out';
+        const mainRoot = '/proj/my_mod/nested-out/Sync Project';
+        const devRoot = `${mainRoot} - dev_branch`;
+        const mainHello = `${mainRoot}/Contents/mods/my_mod/media/lua/shared/hello.lua`;
+        const devHello = `${devRoot}/Contents/mods/my_mod_dev/media/lua/shared/hello.lua`;
+        let lockWorkshopTxt = false;
+        const events: string[] = [];
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.write = async (uri: string, data: Uint8Array) => {
+            events.push(`write ${uri}`);
+            if (lockWorkshopTxt && uri === `${mainRoot}/workshop.txt`) {
+                throw Object.assign(new Error('EBUSY: resource busy, write'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.write(uri, data);
+        };
+        failingFs.delete = async (uri: string, options?: DeleteOptions) => {
+            events.push(`delete ${uri}`);
+            return fs.delete(uri, options);
+        };
+        const { host, logs } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        const ownFiles = (): string[] =>
+            outputKeys(mainRoot).filter(
+                (key) => !key.slice(mainRoot.length).includes('/nested-out/'),
+            );
+        const wholeItem = [
+            `${mainRoot}/.pzstudio-output.json`,
+            `${mainRoot}/Contents/mods/my_mod/media/lua/shared/hello.lua`,
+            `${mainRoot}/Contents/mods/my_mod/media/lua/shared/util.lua`,
+            `${mainRoot}/Contents/mods/my_mod/mod.info`,
+            `${mainRoot}/Contents/template-file.txt`,
+            `${mainRoot}/workshop.txt`,
+        ];
+        expect(ownFiles()).toEqual(wholeItem);
+        events.length = 0;
+        await fs.delete(mainRoot, { recursive: true });
+        await fs.writeText(HELLO_LUA, 'print("v2")');
+        lockWorkshopTxt = true;
+
+        const first = await session.apply(LUA_CHANGE);
+        lockWorkshopTxt = false;
+
+        expect(first.incremental).toBe(0);
+        expect(first.fullRebuild).toBe(false);
+        expect(first.errors).toHaveLength(1);
+        expect(first.errors[0]).toContain('EBUSY');
+        expect(fs.files.has(`${mainRoot}/Contents/template-file.txt`)).toBe(
+            true,
+        );
+        expect(fs.files.has(`${mainRoot}/workshop.txt`)).toBe(false);
+        expect(
+            events.filter(
+                (entry) =>
+                    entry === `write ${mainHello}` ||
+                    entry === `write ${devHello}`,
+            ),
+        ).toEqual([`write ${mainHello}`, `write ${devHello}`]);
+
+        events.length = 0;
+        logs.length = 0;
+        await fs.writeText(HELLO_LUA, 'print("v3")');
+        const retry = await session.apply(LUA_CHANGE);
+
+        expect(retry).toEqual({
+            incremental: 2,
+            scoped: [],
+            fullRebuild: true,
+            ignored: 0,
+            errors: [],
+        });
+        expect(ownFiles()).toEqual(wholeItem);
+        expect(await fs.readText(`${mainRoot}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(await fs.readText(mainHello)).toBe('print("v3")');
+        expect(await fs.readText(devHello)).toBe('print("v3")');
+        expect(
+            logs.filter(
+                (line) =>
+                    line.startsWith('info:') && line.includes(`'${mainRoot}'`),
+            ),
+        ).toEqual([
+            `info:- The output folder '${mainRoot}' was not rebuilt completely last time — running a full rebuild before applying the change.`,
+        ]);
+        const halfItemRemoved = events.indexOf(`delete ${mainRoot}`);
+        expect(halfItemRemoved).toBeGreaterThan(-1);
+        expect(events.indexOf(`write ${mainHello}`)).toBeGreaterThan(
+            halfItemRemoved,
+        );
+        await session.stop();
+    });
+
+    it('retries the roots the failed rebuild targeted, not the ones known before it', async () => {
+        const movedRoot = '/moved/Sync Project';
+        const movedHello = `${movedRoot}/Contents/mods/my_mod/media/lua/shared/hello.lua`;
+        let lockWorkshopTxt = false;
+        const failingFs: ProjectFileSystem = Object.create(fs);
+        failingFs.write = async (uri: string, data: Uint8Array) => {
+            if (lockWorkshopTxt && uri === `${movedRoot}/workshop.txt`) {
+                throw Object.assign(new Error('EBUSY: resource busy, write'), {
+                    code: 'EBUSY',
+                });
+            }
+            return fs.write(uri, data);
+        };
+        const { host, logs, setConfig } = createHost(failingFs, config);
+        const session = new BuildSession(host);
+        await session.start();
+        await fs.delete(MAIN_OUT, { recursive: true });
+        await fs.writeText(HELLO_LUA, 'print("v2")');
+        setConfig({ ...config, outdir: '/moved' });
+        lockWorkshopTxt = true;
+
+        const first = await session.apply(LUA_CHANGE);
+        lockWorkshopTxt = false;
+
+        expect(first.incremental).toBe(0);
+        expect(first.fullRebuild).toBe(false);
+        expect(first.errors).toHaveLength(1);
+        expect(first.errors[0]).toContain('EBUSY');
+        expect(fs.files.has(`${movedRoot}/workshop.txt`)).toBe(false);
+
+        logs.length = 0;
+        await fs.writeText(HELLO_LUA, 'print("v3")');
+        const retry = await session.apply(LUA_CHANGE);
+
+        expect(retry.errors).toEqual([]);
+        expect(retry.fullRebuild).toBe(true);
+        expect(logs).toContain(
+            `info:- The output folder '${movedRoot}' was not rebuilt completely last time — running a full rebuild before applying the change.`,
+        );
+        expect(await fs.readText(`${movedRoot}/workshop.txt`)).toContain(
+            'id=12345',
+        );
+        expect(await fs.readText(movedHello)).toBe('print("v3")');
         await session.stop();
     });
 });

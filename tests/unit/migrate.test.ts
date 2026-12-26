@@ -483,9 +483,6 @@ describe('migrateCmd', () => {
     });
 
     describe('day25 legacy fixture write path (d25-U3/d25-B5)', () => {
-        // Verbatim from the sweep's day25-theo-legacy.test.ts: versionless
-        // project.json, root authors, workshop.excludes in the legacy
-        // position, plus the B41 root mod.info migrate syncs from.
         const legacyFixture = JSON.stringify({
             title: 'Legacy Bridge',
             authors: ['Theo B41', 'Cobrief'],

@@ -146,6 +146,66 @@ describe('modconfig command (E2E)', () => {
         ).toBe('auto');
     });
 
+    it('modconfig set modInfo repairs a typo in place', async () => {
+        workspace.write(
+            'project.json',
+            JSON.stringify({
+                ...baseProject,
+                mods: {
+                    ...baseProject.mods,
+                    mod_a: {
+                        name: 'A',
+                        description: 'First mod.',
+                        build: { modInfo: 'skip ' },
+                    },
+                },
+            }),
+        );
+
+        const result = await workspace.run('modconfig', [
+            'mod_a',
+            'set',
+            'modInfo',
+            'skip',
+        ]);
+        workspace.assertSuccess(result);
+
+        const repaired = workspace.readJson('project.json');
+        expect(repaired.mods.mod_a.build.modInfo).toBe('skip');
+        expect(repaired.mods.mod_b).toEqual(baseProject.mods.mod_b);
+
+        const list = await workspace.run('list');
+        workspace.assertSuccess(list);
+    });
+
+    it('modconfig still refuses to write while another mod has the typo', async () => {
+        const typoed = JSON.stringify({
+            ...baseProject,
+            mods: {
+                ...baseProject.mods,
+                mod_b: {
+                    name: 'B',
+                    description: 'Second mod.',
+                    build: { modInfo: 'skip ' },
+                },
+            },
+        });
+        workspace.write('project.json', typoed);
+
+        const result = await workspace.run('modconfig', [
+            'mod_a',
+            'set',
+            'modInfo',
+            'skip',
+        ]);
+        workspace.assertFailure(result, 1);
+        workspace.assertStderr(result, 'Validation failed for project.json');
+        workspace.assertStderr(result, 'mod_b.build.modInfo');
+
+        expect(workspace.read('project.json')).toBe(typoed);
+        expect(workspace.exists('project.json.tmp')).toBe(false);
+    });
+
     it('should reject unknown keys and refuse to unset required fields', async () => {
         const unknown = await workspace.run('modconfig', [
             'mod_a',

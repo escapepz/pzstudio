@@ -6,12 +6,6 @@ import {
     validateProject,
 } from '../../packages/core/src/index';
 
-/**
- * The day25 (theo-legacy) v1 fixture (a), verbatim from the sweep's
- * day25-theo-legacy.test.ts: versionless project.json, root title +
- * root authors, one mod without an author field, workshop.excludes in
- * the legacy position.
- */
 function day25FixtureA() {
     return {
         title: 'Legacy Bridge',
@@ -27,7 +21,6 @@ function day25FixtureA() {
     };
 }
 
-/** The day25 v1 fixture (b): two mods and NO workshop section at all. */
 function day25FixtureB() {
     return {
         title: 'Legacy Bridge Multi',

@@ -1,7 +1,4 @@
-/* eslint-disable @typescript-eslint/ban-ts-comment */
-// @ts-ignore - necessary because we can't reliably predict if typescript will resolve this outside src without structural errors in some configs
 import { version } from '../../package.json';
-/* eslint-enable @typescript-eslint/ban-ts-comment */
 import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import './commands/add';
@@ -61,6 +58,7 @@ import {
 import {
     ensureGlobalConfigScaffold,
     migrateGlobalConfigIfNeeded,
+    resetGlobalConfigFallbackNotice,
     resetOfflineFallbackSummary,
 } from './templateManager';
 import { setInteractionMode } from './interaction';
@@ -147,15 +145,9 @@ export async function runInvocationLifecycle(
     facade: LifecycleFacade,
 ): Promise<void> {
     try {
-        // d22-B6: every front-door invocation (including --version and help,
-        // which never reach the per-command migrate step) leaves the
-        // ~/.pzstudio config scaffold in place. Fast and silent on the
-        // happy path: an existing config.json is left untouched.
         ensureGlobalConfigScaffold();
-        // d24-F1: the offline legacy-fallback summary warns once per
-        // invocation, so a fresh `new` bootstrap reports a single honest
-        // line instead of one duplicate warn per template category.
         resetOfflineFallbackSummary();
+        resetGlobalConfigFallbackNotice();
         facade.writeInteractionMode(ctx.interactionMode);
         let invocation;
         if (cmdName !== undefined || options?.flags !== undefined) {

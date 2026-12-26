@@ -715,7 +715,6 @@ describe('attachWorkshopLink (real fs)', () => {
         expect(result.detail).toContain(ERR_WORKSHOP_DIR_EXISTS_REAL);
         expect(result.detail).toContain(W);
         expect(calls).toEqual([]);
-        // Nothing at W was touched.
         expect(
             await fsp.readFile(path.join(W, 'workshop.txt'), 'utf8'),
         ).toContain('id=12345');

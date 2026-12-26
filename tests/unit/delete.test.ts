@@ -85,6 +85,24 @@ describe('deleteCmd', () => {
         expect(updateProjectConfig).not.toHaveBeenCalled();
     });
 
+    it.each(['..', '.'])(
+        'refuses the mod id %s before any removal: it does not resolve to a folder inside the project',
+        (modId) => {
+            vi.mocked(resolveProjectConfig).mockReturnValue({
+                ...project,
+                mods: { [modId]: { name: 'Parent', description: '' } },
+            } as any);
+            vi.mocked(fs.existsSync).mockReturnValue(true as any);
+
+            expect(() => deleteCmd(modId)).toThrow(
+                `Refusing to delete mod '${modId}'`,
+            );
+            expect(fs.rmSync).not.toHaveBeenCalled();
+            expect(updateProjectConfig).not.toHaveBeenCalled();
+            expect(updateExperimentalScripts).not.toHaveBeenCalled();
+        },
+    );
+
     it('should fail closed before removing the directory when the raw outdir snapshot is unreadable (D3-a)', () => {
         vi.mocked(readRawProjectOutdir).mockImplementation(() => {
             throw new Error('snapshot unavailable');

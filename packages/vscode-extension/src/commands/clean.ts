@@ -8,9 +8,11 @@ import {
 } from '../util/project';
 import { basename } from 'path';
 import { confirmBeforeRun, disableConfirmBeforeRun } from '../util/confirm';
+import type { DevSyncStopper } from '../util/devSyncState';
 
 export function registerCleanCommand(
     execute: ExecutePZCommand,
+    stopper?: DevSyncStopper,
 ): vscode.Disposable {
     return vscode.commands.registerCommand(
         'pzstudio.clean',
@@ -40,6 +42,7 @@ export function registerCleanCommand(
                 await disableConfirmBeforeRun(dir.fsPath);
             }
 
+            await stopper?.haltProject(dir.fsPath);
             await execute('clean', [], undefined, { projectDir: dir.fsPath });
         },
     );

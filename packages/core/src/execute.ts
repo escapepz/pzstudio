@@ -1,20 +1,3 @@
-/**
- * Generic executor for FileOperation[] plans on an injected ProjectFileSystem.
- *
- * This is the host-agnostic counterpart of the CLI's synchronous build
- * executor: same plan, same ignore semantics, but running through the
- * filesystem contract so the Node adapter, the vscode.workspace.fs adapter
- * and any future host can drive it. The ignore rule handling unifies
- * .gitignore and .pzstudioignore through the `ignore` package (the closest
- * directory carrying rules wins; within one level .gitignore entries load
- * first so .pzstudioignore outranks them), with hard rails for mod.info
- * and the rule files themselves; dot files optional, .gitkeep never copied.
- *
- * Known divergence from the synchronous executor: directories whose entire
- * content is filtered out are not materialized in the output (there is no
- * mkdir on the filesystem contract). The game only consumes files, so empty
- * directories have no effect.
- */
 import ignore from 'ignore';
 import type {
     DirectoryEntry,
