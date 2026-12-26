@@ -7,7 +7,7 @@ stable, Graduation run). Every step is automated or documented; do not
 deviate unless the deviation is recorded here.
 
 **Publishes and tags are owner-manual (owner rules 2026-11-08 and
-2026-12-26):** the owner runs `npm publish` (Steps 5 / Graduation run 6),
+2026-12-26):** the owner runs `npm publish` (Steps 5 / Graduation run 7),
 `vsce publish` (E3) and marketplace web uploads BY HAND, with their own
 OTP — agents never run a publish step, with or without an OTP, and never
 create a git tag. Agents build, pack, smoke, package, and verify with
@@ -24,13 +24,13 @@ retired; old `*-dev` lines are frozen records and must not be deleted.
 
 **Release operations (owner rules 2026-11-11 and 2026-12-26):** releases are
 prepared ON the dev worktree (`../pzstudio.worktrees/42.22.0-dev` — resolve
-`${VERSION}` from its `packages/cli/package.json`). Order of a graduation:
-the agent prepares the bump commit and the artifacts there; the owner
-pushes the dev line and waits for a green CI; the owner tests locally; when
-nothing is left to fix, merge the `42.22.0-dev` → `main`
-graduation PR, create the bare version tag on GitHub from `main`'s
-post-merge tip (`gh`, never a local git tag), and publish `latest` from
-`main@tag` (see Graduation run).
+`${VERSION}` from its `packages/cli/package.json`). The order has two
+steps. (01) The owner pushes the `-dev` branch by hand, the CI goes green,
+the CLI and the extension are packed, and the owner tests locally; a fix
+goes back to the start, at most three times in the cycle (see Graduate to
+stable, step 2). (02) Merge the `42.22.0-dev` → `main` graduation PR, create
+the bare version tag on GitHub from `main`'s post-merge tip (`gh`, never a
+local git tag), and publish `latest` from `main@tag` (see Graduation run).
 
 ---
 
@@ -114,7 +114,20 @@ separate, deliberate step — never both in one pass:
 2. **Owner's manual test.** The owner tests the pre-release build; this
    test is the gate before every stable upload. One of its scripts is the
    bridge × `pzstudio42` coexistence check
-   ([COEXISTENCE-CHECK.md](COEXISTENCE-CHECK.md)).
+   ([COEXISTENCE-CHECK.md](COEXISTENCE-CHECK.md)). A defect found here is
+   fixed on the dev line and the cycle repeats from the push — push, green
+   CI, pack, test — at most three times per release, counted from the
+   cycle's first push to the merge (owner rule 2026-12-26); every hand-off
+   states the count and the next run continues it. Past the third loop,
+   stop: write what is left at once into a `Known issues` section of the
+   cycle's release note (`docs/releases/<version>.md`; GitHub issues are
+   the owner's to file); the owner reviews that list and picks what the
+   next pre-release fixes. That entry is a commit like any other: it takes
+   the push, the green CI and the pack once more before the merge, without
+   counting as a loop. The cap keeps a release from looping for weeks or
+   months, or over a defect an agent dug up on its own that nothing
+   needed — such a defect goes into the known issues instead of into a
+   loop.
 3. **Graduate.** Rebuild at the graduation version — the next free EVEN
    patch (Channel parity below) — and upload without the pre-release flag:
    - npm: publish the bare graduation version as a deliberate
@@ -143,28 +156,35 @@ blocks a graduation.
 
 The run starts after the owner's manual test of the pre-release (Graduate
 to stable, step 2): that test is what licenses Step E2's stable packaging.
+It follows the two-step order of Release operations: the push, the green
+CI, the pack and the local test come first, the merge and the tag after.
 
-1. Agent, on the dev worktree, in one run. Commit the bump of BOTH
+1. Agent, on the dev worktree: commit the bump of BOTH
    `packages/cli/package.json` and `packages/vscode-extension/package.json`
    to the graduation version — the bump is a COMMITTED release-prep commit
    (the new release identity), unlike the next-channel stamp (Step 0) —
-   together with the changelog entries (see CHANGELOG (every release)). At
-   that commit run CLI Steps 1–4 unchanged (no Step 0 stamp: `package.json`
-   already carries the bare version, so `build.json` and the
-   legacy-template stamps embed it). Steps 3–4 (isolated smoke, golden)
-   still run — the artifact is new. Step 8 does not apply: the tree is
-   supposed to change. Extension: Step E1 build and Step E2 package
-   WITHOUT `--pre-release`. The hand-off records the tree the artifacts
-   were built from (`git rev-parse "HEAD^{tree}"`), the artifact paths, and
-   the exact push, tag, pull request and publish commands. Repeat the whole
-   step after every commit that lands before step 4.
+   together with the changelog entries (see CHANGELOG (every release)),
+   and hand off the push command.
 2. The owner pushes the dev line by hand and waits for a green CI.
-3. The owner tests locally. The local test of these artifacts gates step
-   4: merge only when it finds nothing left to fix.
-4. The owner merges the `42.22.0-dev` → `main` PR with **Create a merge
+3. Agent, on the dev worktree at the pushed tip: CLI Steps 1–4 unchanged
+   (no Step 0 stamp: `package.json` already carries the bare version, so
+   `build.json` and the legacy-template stamps embed it). Steps 3–4
+   (isolated smoke, golden) still run — the artifact is new. Step 8 does
+   not apply: the tree is supposed to change. Extension: Step E1 build and
+   Step E2 package WITHOUT `--pre-release`. The hand-off records the tree
+   the artifacts were built from (`git rev-parse "HEAD^{tree}"`), the
+   artifact paths, and the exact pull request, tag and publish commands.
+4. The owner tests locally. Nothing left to fix opens step 5. A fix is
+   committed on the dev line and the run returns to step 2, at most three
+   times in the cycle, counted from the cycle's first push to the merge;
+   past the third loop, what is left goes into the known
+   issues (Graduate to stable, step 2) — that entry is a commit like any
+   other and takes steps 2 and 3 once more, without counting as a loop,
+   before step 5.
+5. The owner merges the `42.22.0-dev` → `main` PR with **Create a merge
    commit** and pulls `main` in the hub checkout (the local `main` moves
    only by that pull).
-5. The owner creates the bare graduation version tag on GitHub from
+6. The owner creates the bare graduation version tag on GitHub from
    `main`'s post-merge tip — `gh release create ${VERSION} --target main`
    (`gh` asks for the release text unless a flag such as `--notes`
    supplies it) — never a local git tag, and only while
@@ -172,13 +192,13 @@ to stable, step 2): that test is what licenses Step E2's stable packaging.
    `gh` creates the tag only when none exists yet. The GitHub release is
    marked **Latest** (the cycle's pre-release GitHub release stays marked
    **Pre-release**). The graduation merge makes `main`'s tree the dev
-   tip's, so the tag must resolve to the tree step 1 recorded; check it
-   before step 6 and stop when it does not:
+   tip's, so the tag must resolve to the tree step 3 recorded; check it
+   before step 7 and stop when it does not:
    ```bash
    git fetch --tags origin
-   git rev-parse "${VERSION}^{tree}"   # must print the hash step 1 recorded
+   git rev-parse "${VERSION}^{tree}"   # must print the hash step 3 recorded
    ```
-6. The owner publishes the exact tgz with an explicit tag override
+7. The owner publishes the exact tgz with an explicit tag override
    (`publishConfig.tag` is `next`; a bare build must land on latest):
    ```bash
    npm publish "<exact-tgz>" --ignore-scripts --access public --tag latest
@@ -186,16 +206,16 @@ to stable, step 2): that test is what licenses Step E2's stable packaging.
    A failed publish leaves the tag in place — tags are never moved or
    deleted; the same artifacts can be published again once the cause is
    fixed.
-7. Registry smoke (a read-only check; the agent may run it): `npx -y
+8. Registry smoke (a read-only check; the agent may run it): `npx -y
    @pzstudio/cli@latest --version` prints the bare version, and
    `npm view "@pzstudio/cli@^<previous-bare>" version` resolves to it
    (this finally satisfies `^`-range consumers — the tradeoff noted in
    CLI Step 7).
-8. Extension: the owner runs Step E3 publish without the flag; the listing
+9. Extension: the owner runs Step E3 publish without the flag; the listing
    must then show the graduation version NOT flagged Pre-release (a
    read-only check).
-9. Optionally the owner runs `npm deprecate` on the cycle's `-next` builds
-   with a pointer at the graduation version.
+10. Optionally the owner runs `npm deprecate` on the cycle's `-next` builds
+    with a pointer at the graduation version.
 
 ## Version parameter
 
@@ -230,7 +250,9 @@ npm `files` field stays unchanged):
   `### Changed` / `### Fixed` / `### Safety` subsections as needed.
 - **`docs/releases/<bare>.md`** — for every CLI version, the per-version
   release notes (H1, summary line, `## What's changed`,
-  `## Compatibility`).
+  `## Compatibility`), plus `## Known issues` when something is left open
+  (one bullet per item: what happens and where, and the follow-up it waits
+  for).
 
 The changelog edits are part of the release-prep commit — the same commit
 as the version bump. A graduation adds its own stable entry to both
@@ -417,7 +439,7 @@ Both must succeed. If either fails, investigate (possible registry CDN lag; retr
 **Graduation-only** — never run this during a next-channel cycle: `latest`
 moves only after the owner's manual test and the `42.22.0-dev` → `main`
 graduation, and a normal graduation publishes the bare version with
-`--tag latest` (Graduation run, step 6). This promote exists only for a
+`--tag latest` (Graduation run, step 7). This promote exists only for a
 burned bare name (below).
 
 ```bash
@@ -437,7 +459,7 @@ string — the promoted `-next` build is the accepted `latest`.
 Known tradeoff (accepted, burned-name promote only): semver ranges like
 `^0.42210.0` never match a prerelease build; range consumers move again
 when the graduation publishes the next even-patch bare version (Graduation
-run, step 7).
+run, step 8).
 
 ## Step 8 — Restore the logical version
 
@@ -462,10 +484,11 @@ dirty files.
 ## Tagging
 
 The owner creates every tag on GitHub, never as a local git tag: the
-pre-release tag on the release-prep commit when the pre-release ships, and
-the graduation tag on `main`'s post-merge tip, after the graduation merge
-and before the graduation publish (Graduation run 5). The tag name records
-the **logical (bare) version** and reflects WHAT the release contains:
+pre-release tag on the dev line, at the commit the pre-release was packed
+from, when the pre-release ships, and the graduation tag on `main`'s
+post-merge tip, after the graduation merge and before the graduation
+publish (Graduation run 6). The tag name records the **logical (bare)
+version** and reflects WHAT the release contains:
 
 - **Joint CLI + extension release** (the normal case): bare version —
   e.g. `0.42210.0`.
@@ -473,10 +496,15 @@ the **logical (bare) version** and reflects WHAT the release contains:
 - Extension-only release (if it ever happens): `ext-<version>` —
   e.g. `ext-0.42215.1`.
 
-Each channel landing gets its own tag: the pre-release cycle tags its odd
-bare version (GitHub release marked **Pre-release**), the graduation tags
-the even bare version (GitHub release marked **Latest**). Published tags
-are never moved or deleted.
+Each channel landing gets its own tag. A pre-release tag ends in
+`-next.<timestamp>` and carries a prefix only when one of the two is
+pre-released, because a cycle's problem may sit in the CLI alone or in the
+extension alone (owner rule 2026-12-26): `<version>-next.<timestamp>` for
+a joint pre-release (e.g. `0.42220.1-next.<ts>`),
+`cli-<version>-next.<timestamp>` for the CLI alone, and
+`ext-<version>-next.<timestamp>` for the extension alone (GitHub release
+marked **Pre-release**). The graduation tags the even bare version (GitHub
+release marked **Latest**). Published tags are never moved or deleted.
 
 ## Extension release runbook (`pzstudio42`)
 

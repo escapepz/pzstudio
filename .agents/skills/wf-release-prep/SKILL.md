@@ -15,7 +15,7 @@ a step, the rulebook wins; the gates and stop rules in this file always win.
 Releases are prepared on the dev line, in its worktree
 `../pzstudio.worktrees/42.22.0-dev`. Every release publishes a pre-release first;
 graduating to stable is a separate, deliberate step behind the owner's manual test of
-the pre-release: one run prepares one of the two, never both.
+the pre-release: a run prepares one of the two, never both.
 
 The common file and the run log live in the main checkout (the first entry of
 `git worktree list`); a session in another worktree uses them there.
@@ -31,7 +31,9 @@ The common file and the run log live in the main checkout (the first entry of
    `-next.<timestamp>` publish version on the dev line, or graduation, with one pull
    request `42.22.0-dev` to `main` that the owner merges with a merge commit.
 3. Version stamp and changelogs per the rulebook; pack, smoke 38/38, golden check,
-   restore.
+   restore. The pack follows the green CI of the line the owner pushed: a graduation
+   hands the bump commit over for the push first and packs in a second run (Graduation
+   run, steps 1-3).
 4. Handoff prepared: the exact push, tag, pull request and publish commands, each with
    the artifact paths it needs (`verify-and-stop`, `verification-before-completion`).
 5. Append the run's end line to `.agents/wf-data/workflow-runs.ndjson` (`workflow`
@@ -48,8 +50,8 @@ The common file and the run log live in the main checkout (the first entry of
   the defect before it is fixed.
 - A graduation is requested and the owner's manual test of the pre-release has not
   happened.
-- Both the pre-release and the graduation are requested in one pass: they are two
-  runs with two handoffs.
+- Both the pre-release and the graduation are requested in one pass: they are separate
+  runs with separate handoffs.
 - A version name is already taken on the registry or on the marketplace.
 
 ## Mandatory gates
@@ -62,6 +64,13 @@ The common file and the run log live in the main checkout (the first entry of
   version name.
 - The temporary stamp is never committed; the working tree is clean at the end of
   the run.
+- A release's fix loop is capped at three in all, across the pre-release and the
+  graduation (owner rule 2026-12-26): every hand-off states the count and the next run
+  continues it. Past the third loop, the findings still open are written into the
+  `Known issues` section of the cycle's release note and the hand-off lists them; that
+  entry takes the push, the green CI and the pack once more before the merge and is not
+  a loop. The agent starts no fourth loop, and a defect it dug up on its own goes into
+  that section instead of into a loop.
 - The handoff lists every command the owner runs, exactly as it is to be typed.
 - The end line is written on every exit, a stop included.
 <!-- /GUARDRAIL -->
