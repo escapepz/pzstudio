@@ -411,6 +411,22 @@ export function cloneRemoteTemplate(
     return cloneRemoteTemplateWithIo(url, dest, ref, transport, undefined);
 }
 
+// A first download that dies midway (a clone killed by its timeout, an
+// extraction that runs out of disk) must not leave a partial directory
+// behind: isCacheValid would accept it on every later run.
+function removePartialDownload(dest: string, io: IoScope | undefined): void {
+    try {
+        removeDirRecursive(dest);
+    } catch (err) {
+        emitWarn(
+            io,
+            `- Could not remove the partial download at ${dest}: ` +
+                `${(err as Error).message}. Delete it manually; until then ` +
+                'it may be picked up as a template cache.',
+        );
+    }
+}
+
 export function cloneRemoteTemplateWithIo(
     url: string,
     dest: string,
@@ -418,11 +434,17 @@ export function cloneRemoteTemplateWithIo(
     transport?: TemplateTransport,
     io?: IoScope | undefined,
 ): boolean {
+    // Only what this call created is removed on failure: a destination that
+    // existed before the call is left exactly as it is.
+    const existedBefore = existsSync(dest);
     try {
         (transport ?? getTemplateTransport()).download(url, ref, dest);
         return true;
     } catch (err) {
         emitWarn(io, `- ${(err as Error).message}`);
+        if (!existedBefore) {
+            removePartialDownload(dest, io);
+        }
         return false;
     }
 }
