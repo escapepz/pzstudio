@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import type { PzStudio } from '@pzstudio/cli/api';
+import { basename } from 'path';
+import { confirmBeforeRun, disableConfirmBeforeRun } from '../util/confirm';
 import { resolveFlags } from '../util/flags';
-import { resolveProjectDir } from '../util/project';
+import { readProjectSummary, resolveProjectDir } from '../util/project';
 import { devSyncStoppedLine, type DevSyncStopper } from '../util/devSyncState';
 
 export const PZ_TASK_TYPE = 'pzstudio';
@@ -42,6 +44,21 @@ class PZTaskTerminal implements vscode.Pseudoterminal {
                     `pzstudio ${command} skipped: no PZ project (project.json) found in this workspace.`,
                 );
                 return;
+            }
+
+            if (command === 'clean') {
+                const { title } = await readProjectSummary(dir);
+                const decision = await confirmBeforeRun(
+                    'clean',
+                    title ?? basename(dir.fsPath),
+                );
+                if (decision === 'cancel') {
+                    this.writeLine(`pzstudio ${command} cancelled.`);
+                    return;
+                }
+                if (decision === 'never') {
+                    await disableConfirmBeforeRun(dir.fsPath);
+                }
             }
 
             const flags = resolveFlags(

@@ -67,6 +67,9 @@ describe('BuildTaskProvider', () => {
             async (_o: unknown, task: () => unknown) => task(),
         );
         asMock(vscode.workspace.fs.readDirectory).mockResolvedValue([]);
+        // The clean task asks for confirmation; a test that does not care
+        // about the answer confirms here.
+        asMock(vscode.window.showWarningMessage).mockResolvedValue('Clean');
         asMock(vscode.workspace.getConfiguration).mockImplementation(
             () =>
                 ({
@@ -155,13 +158,19 @@ describe('BuildTaskProvider', () => {
         asMock(emitterInstance.fire).mockImplementation((v: string) => {
             writes.push(v);
         });
+        const closeFire = asMock(
+            (terminal as unknown as { closeEmitter: { fire: () => void } })
+                .closeEmitter.fire,
+        );
         terminal.open();
         const done = vi.waitFor(() => {
             expect(
-                writes.some((w) => /completed\.|failed:|skipped:/.test(w)),
+                writes.some((w) =>
+                    /completed\.|failed:|skipped:|cancelled\./.test(w),
+                ),
             ).toBe(true);
         });
-        return { writes, done };
+        return { writes, done, closeFire };
     }
 
     async function runTask(
@@ -495,5 +504,163 @@ describe('BuildTaskProvider', () => {
             'pzstudio clean started...\r\n',
             'pzstudio clean completed.\r\n',
         ]);
+    });
+
+    describe('clean task confirmation (ext S5)', () => {
+        const PROJ = path.sep + path.join('proj');
+        const NEVER = "Don't Ask Again";
+        const ask = () => asMock(vscode.window.showWarningMessage);
+
+        function withWorkshop(workshop: Record<string, unknown>) {
+            asMock(vscode.workspace.fs.readFile).mockResolvedValue(
+                new TextEncoder().encode(JSON.stringify({ workshop })),
+            );
+        }
+
+        function answering(answer: string | undefined, onAsk?: () => void) {
+            ask().mockImplementation(async () => {
+                onAsk?.();
+                return answer;
+            });
+        }
+
+        async function confirmedClean(workshop: Record<string, unknown>) {
+            withWorkshop(workshop);
+            const order: string[] = [];
+            answering('Clean', () => order.push('confirm'));
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => {
+                    order.push('halt');
+                    return true;
+                }),
+            };
+            const studio = studioStub(async () => {
+                order.push('run');
+            });
+            const writes = await runTask('clean', studio, undefined, stopper);
+            return { order, studio, writes };
+        }
+
+        it('confirm: asks with the project title, then halts the sync, then runs clean', async () => {
+            const { order, studio, writes } = await confirmedClean({
+                title: 'My Mod',
+            });
+
+            expect(ask()).toHaveBeenCalledTimes(1);
+            expect(ask()).toHaveBeenCalledWith(
+                expect.stringContaining(
+                    "Clean build output of project 'My Mod'?",
+                ),
+                { modal: true },
+                'Clean',
+                NEVER,
+            );
+            expect(order).toEqual(['confirm', 'halt', 'run']);
+            expect(studio.run).toHaveBeenCalledWith('clean', [], {
+                flags: [],
+                projectDir: PROJ,
+            });
+            expect(writes).toEqual([
+                'pzstudio clean started...\r\n',
+                `${SYNC_STOPPED}\r\n`,
+                'pzstudio clean completed.\r\n',
+            ]);
+        });
+
+        it('confirm: asks with the folder name when the project has no title', async () => {
+            await confirmedClean({ id: 'mymod' });
+
+            expect(ask()).toHaveBeenCalledTimes(1);
+            expect(ask()).toHaveBeenCalledWith(
+                expect.stringContaining(
+                    "Clean build output of project 'proj'?",
+                ),
+                { modal: true },
+                'Clean',
+                NEVER,
+            );
+        });
+
+        it('cancel: clean does not run, the sync is not halted, one cancel line is written and the task closes', async () => {
+            answering(undefined);
+            const stopper: DevSyncStopper = {
+                haltProject: vi.fn(async () => true),
+            };
+            const studio = studioStub();
+
+            const { writes, done, closeFire } = await startTask(
+                'clean',
+                studio,
+                undefined,
+                stopper,
+            );
+            await done;
+
+            expect(studio.run).not.toHaveBeenCalled();
+            expect(stopper.haltProject).not.toHaveBeenCalled();
+            expect(ask()).toHaveBeenCalledTimes(1);
+            expect(writes).toEqual([
+                'pzstudio clean started...\r\n',
+                'pzstudio clean cancelled.\r\n',
+            ]);
+            expect(closeFire).toHaveBeenCalledTimes(1);
+        });
+
+        it("never: disables the confirmation for that project's folder, then runs clean", async () => {
+            configurationStore.reset();
+            configurationStore.folders[PROJ] = {};
+            const updates: Array<[unknown, string, unknown, unknown]> = [];
+            asMock(vscode.workspace.getConfiguration).mockImplementation(
+                (section?: string, resource?: unknown) => {
+                    const conf = defaultGetConfiguration(section, resource);
+                    const original = conf.update.bind(conf);
+                    conf.update = (
+                        key: string,
+                        value: unknown,
+                        target?: number,
+                    ) => {
+                        updates.push([resource, key, value, target]);
+                        return original(key, value, target);
+                    };
+                    return conf as never;
+                },
+            );
+            answering(NEVER);
+            const studio = studioStub();
+
+            const writes = await runTask('clean', studio);
+
+            expect(ask()).toHaveBeenCalledTimes(1);
+            expect(updates).toContainEqual([
+                expect.objectContaining({ fsPath: PROJ }),
+                'confirmBeforeRun',
+                false,
+                vscode.ConfigurationTarget.WorkspaceFolder,
+            ]);
+            expect(
+                configurationStore.folders[PROJ]['pzstudio.confirmBeforeRun'],
+            ).toBe(false);
+            expect(studio.run).toHaveBeenCalledWith('clean', [], {
+                flags: [],
+                projectDir: PROJ,
+            });
+            expect(writes).toEqual([
+                'pzstudio clean started...\r\n',
+                'pzstudio clean completed.\r\n',
+            ]);
+        });
+
+        it.each(TASK_BUILD_TARGETS)(
+            'never asks for the build target %s',
+            async (target) => {
+                answering(undefined);
+                const studio = studioStub();
+
+                await runTask(target, studio);
+
+                expect(ask()).not.toHaveBeenCalled();
+                expect(studio.run).toHaveBeenCalledTimes(1);
+            },
+        );
     });
 });
