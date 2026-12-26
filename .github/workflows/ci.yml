@@ -7,7 +7,7 @@ on:
         # verify branches) are verified by the pull_request trigger
         # instead. Old-cycle branches (42.20.x) stay listed for hotfix
         # pushes.
-        branches: [42.20.0-dev, 42.21.0-dev, 42.22.0-dev]
+        branches: [main, 42.20.0-dev, 42.21.0-dev, 42.22.0-dev]
     pull_request:
         # Merge-only targets: merging into any of these is what runs CI.
         branches: [main, 42.20.0, 42.21.0, 42.22.0]
