@@ -12,11 +12,12 @@ On Windows 10:
 - **Run any pnpm command:** `powershell -ExecutionPolicy Bypass -Command "pnpm ..."`
 
 ## Publishing
-- **Never publish from an agent.** `npm publish`, `vsce publish`, and
-  marketplace web uploads are owner-manual operations — the owner runs them
-  by hand, with their own OTP/authenticator. Agents may build, pack, smoke,
-  package, tag, and verify with read-only registry checks, but must stop at
-  the artifact and hand the owner the exact publish commands.
+- **Never publish or tag from an agent.** `npm publish`, `vsce publish`,
+  marketplace web uploads and git tags are owner-manual operations — the
+  owner runs them by hand (the publishes with their own OTP/authenticator).
+  Agents may build, pack, smoke, package, and verify with read-only
+  registry checks, but must stop at the artifact and hand the owner the
+  exact tag and publish commands.
 
 ## Branching
 - **Two branches: `42.22.0-dev` and `main`.** Every change starts on the dev
@@ -28,8 +29,14 @@ On Windows 10:
   Per-cycle stable and `release/*` branches are retired; old `*-dev` lines
   are frozen records and must not be deleted.
 - **Tags:** the bare graduation version tag anchors on `main`'s post-merge
-  tip (npm `latest` + marketplace publish from `main@tag`);
-  `-next.<timestamp>` staging tags live on the dev line mid-cycle.
+  tip and is created on GitHub from `main` by the owner (`gh`), never as a
+  local git tag; npm `latest` and the marketplace release are published
+  from `main@tag`. `-next.<timestamp>` staging tags live on the dev line
+  mid-cycle, created on GitHub the same way.
+- **Release order (owner rule 2026-12-26):** the owner pushes the dev line
+  and waits for a green CI, tests locally, and graduates only when nothing
+  is left to fix: one PR to `main` (merge commit), the tag created on
+  GitHub from `main`, then the publish from `main@tag`.
 - **Worktrees mirror branch names.** The main checkout stays on `main` as
   the hub; the dev worktree lives at `../pzstudio.worktrees/42.22.0-dev`.
   One-time setup — `node scripts/pin-template-legacy.js --sync` (tag-mode

@@ -6,12 +6,13 @@ release (Steps E1–E3 below), plus the stable graduation flow (Graduate to
 stable, Graduation run). Every step is automated or documented; do not
 deviate unless the deviation is recorded here.
 
-**Publishes are owner-manual (owner rule 2026-11-08):** the owner runs
-`npm publish` (Steps 5 / Graduation run 3), `vsce publish` (E3) and
-marketplace web uploads BY HAND, with their own OTP — agents never run a
-publish step, with or without an OTP. Agents build, pack, smoke, package,
-tag, and verify with read-only registry checks, then hand the owner the
-exact commands.
+**Publishes and tags are owner-manual (owner rules 2026-11-08 and
+2026-12-26):** the owner runs `npm publish` (Steps 5 / Graduation run 6),
+`vsce publish` (E3) and marketplace web uploads BY HAND, with their own
+OTP — agents never run a publish step, with or without an OTP, and never
+create a git tag. Agents build, pack, smoke, package, and verify with
+read-only registry checks, then hand the owner the exact tag and publish
+commands.
 
 **Branch policy (owner rule 2026-11-11; two-branch topology):** every change
 starts and stays on `42.22.0-dev` — strictly linear, direct pushes allowed.
@@ -21,12 +22,15 @@ and Rebase-and-merge is disabled after it silently no-opped on a
 re-anchor-shaped PR). Per-cycle stable and `release/*` branches are
 retired; old `*-dev` lines are frozen records and must not be deleted.
 
-**Release operations (owner rule 2026-11-11):** releases are prepared ON
-the dev worktree (`../pzstudio.worktrees/42.22.0-dev` — resolve `${VERSION}`
-from its `packages/cli/package.json`). After the owner's manual test of the
-pre-release, merge the `42.22.0-dev` → `main` graduation PR, tag `main`'s
-post-merge tip with the bare version, and publish `latest` from `main@tag`
-(see Graduation run).
+**Release operations (owner rules 2026-11-11 and 2026-12-26):** releases are
+prepared ON the dev worktree (`../pzstudio.worktrees/42.22.0-dev` — resolve
+`${VERSION}` from its `packages/cli/package.json`). Order of a graduation:
+the agent prepares the bump commit and the artifacts there; the owner
+pushes the dev line and waits for a green CI; the owner tests locally; when
+nothing is left to fix, merge the `42.22.0-dev` → `main`
+graduation PR, create the bare version tag on GitHub from `main`'s
+post-merge tip (`gh`, never a local git tag), and publish `latest` from
+`main@tag` (see Graduation run).
 
 ---
 
@@ -137,32 +141,61 @@ blocks a graduation.
 
 ### Graduation run (concrete sequence)
 
-1. Commit the bump of BOTH `packages/cli/package.json` and
-   `packages/vscode-extension/package.json` to the graduation version —
-   the bump is a COMMITTED release-prep commit (the new release identity),
-   unlike the next-channel stamp (Step 0) — together with the changelog
-   entries (see CHANGELOG (every release)).
-2. CLI Steps 1–4 unchanged (no Step 0 stamp: `package.json` already
-   carries the bare version, so `build.json` and the legacy-template
-   stamps embed it). Steps 3–4 (isolated smoke, golden) still run — the
-   artifact is new. Step 8 does not apply: the tree is supposed to change.
-3. Publish the exact tgz with an explicit tag override
+The run starts after the owner's manual test of the pre-release (Graduate
+to stable, step 2): that test is what licenses Step E2's stable packaging.
+
+1. Agent, on the dev worktree, in one run. Commit the bump of BOTH
+   `packages/cli/package.json` and `packages/vscode-extension/package.json`
+   to the graduation version — the bump is a COMMITTED release-prep commit
+   (the new release identity), unlike the next-channel stamp (Step 0) —
+   together with the changelog entries (see CHANGELOG (every release)). At
+   that commit run CLI Steps 1–4 unchanged (no Step 0 stamp: `package.json`
+   already carries the bare version, so `build.json` and the
+   legacy-template stamps embed it). Steps 3–4 (isolated smoke, golden)
+   still run — the artifact is new. Step 8 does not apply: the tree is
+   supposed to change. Extension: Step E1 build and Step E2 package
+   WITHOUT `--pre-release`. The hand-off records the tree the artifacts
+   were built from (`git rev-parse "HEAD^{tree}"`), the artifact paths, and
+   the exact push, tag, pull request and publish commands. Repeat the whole
+   step after every commit that lands before step 4.
+2. The owner pushes the dev line by hand and waits for a green CI.
+3. The owner tests locally. The local test of these artifacts gates step
+   4: merge only when it finds nothing left to fix.
+4. The owner merges the `42.22.0-dev` → `main` PR with **Create a merge
+   commit** and pulls `main` in the hub checkout (the local `main` moves
+   only by that pull).
+5. The owner creates the bare graduation version tag on GitHub from
+   `main`'s post-merge tip — `gh release create ${VERSION} --target main`
+   (`gh` asks for the release text unless a flag such as `--notes`
+   supplies it) — never a local git tag, and only while
+   `git ls-remote --tags origin "refs/tags/${VERSION}"` prints nothing:
+   `gh` creates the tag only when none exists yet. The GitHub release is
+   marked **Latest** (the cycle's pre-release GitHub release stays marked
+   **Pre-release**). The graduation merge makes `main`'s tree the dev
+   tip's, so the tag must resolve to the tree step 1 recorded; check it
+   before step 6 and stop when it does not:
+   ```bash
+   git fetch --tags origin
+   git rev-parse "${VERSION}^{tree}"   # must print the hash step 1 recorded
+   ```
+6. The owner publishes the exact tgz with an explicit tag override
    (`publishConfig.tag` is `next`; a bare build must land on latest):
    ```bash
    npm publish "<exact-tgz>" --ignore-scripts --access public --tag latest
    ```
-4. Registry smoke: `npx -y @pzstudio/cli@latest --version` prints the bare
-   version, and `npm view "@pzstudio/cli@^<previous-bare>" version`
-   resolves to it (this finally satisfies `^`-range consumers — the
-   tradeoff noted in Step 7).
-5. Extension: Step E1 build, Step E2 package WITHOUT `--pre-release`,
-   Step E3 publish without the flag; verify the listing shows the
-   graduation version NOT flagged Pre-release.
-6. Tag `main`'s post-merge tip with the bare graduation version (after the
-   `42.22.0-dev` → `main` PR merges with Create a merge commit); the
-   GitHub release is marked **Latest** (the cycle's pre-release GitHub
-   release stays marked **Pre-release**). Optionally `npm deprecate` the
-   cycle's `-next` builds with a pointer at the graduation version.
+   A failed publish leaves the tag in place — tags are never moved or
+   deleted; the same artifacts can be published again once the cause is
+   fixed.
+7. Registry smoke (a read-only check; the agent may run it): `npx -y
+   @pzstudio/cli@latest --version` prints the bare version, and
+   `npm view "@pzstudio/cli@^<previous-bare>" version` resolves to it
+   (this finally satisfies `^`-range consumers — the tradeoff noted in
+   CLI Step 7).
+8. Extension: the owner runs Step E3 publish without the flag; the listing
+   must then show the graduation version NOT flagged Pre-release (a
+   read-only check).
+9. Optionally the owner runs `npm deprecate` on the cycle's `-next` builds
+   with a pointer at the graduation version.
 
 ## Version parameter
 
@@ -384,7 +417,7 @@ Both must succeed. If either fails, investigate (possible registry CDN lag; retr
 **Graduation-only** — never run this during a next-channel cycle: `latest`
 moves only after the owner's manual test and the `42.22.0-dev` → `main`
 graduation, and a normal graduation publishes the bare version with
-`--tag latest` (Graduation run, step 3). This promote exists only for a
+`--tag latest` (Graduation run, step 6). This promote exists only for a
 burned bare name (below).
 
 ```bash
@@ -404,7 +437,7 @@ string — the promoted `-next` build is the accepted `latest`.
 Known tradeoff (accepted, burned-name promote only): semver ranges like
 `^0.42210.0` never match a prerelease build; range consumers move again
 when the graduation publishes the next even-patch bare version (Graduation
-run, step 4).
+run, step 7).
 
 ## Step 8 — Restore the logical version
 
@@ -428,7 +461,10 @@ dirty files.
 
 ## Tagging
 
-Tag the release-prep commit when the release ships — the tag name records
+The owner creates every tag on GitHub, never as a local git tag: the
+pre-release tag on the release-prep commit when the pre-release ships, and
+the graduation tag on `main`'s post-merge tip, after the graduation merge
+and before the graduation publish (Graduation run 5). The tag name records
 the **logical (bare) version** and reflects WHAT the release contains:
 
 - **Joint CLI + extension release** (the normal case): bare version —
